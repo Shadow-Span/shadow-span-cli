@@ -16,12 +16,16 @@ import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { scannerEnv } from '../lib/scanner-env.js';
 
 import { normalizeTrivyConfigResults } from '../normalize.js';
 import { attachCodeContext } from '../code-context.js';
 import { attachBlame } from '../git-blame.js';
+import { applyInlineIgnores } from '../inline-ignore.js';
 import { finalStageIsNonRoot, ROOT_USER_CHECK_IDS } from '../lib/nonroot-base-images.js';
+import { everyTrailSetsKmsKey, CLOUDTRAIL_KMS_CHECK_IDS } from '../lib/cfn-adapter-gaps.js';
+import { dropDuplicatePlanFindings } from '../lib/terraform-plan-duplicates.js';
+import { listGitIgnored, globEscape } from '../lib/git-ignored.js';
+import { hermeticTrivyArgs, trivyEnv } from '../lib/trivy-hermetic.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -77,11 +81,21 @@ export async function scanIac(repoPath) {
       '--format', 'json',
       '--output', reportPath,
       '--quiet',          // suppress the progress/db-download chatter on stdout
-      repoPath,
     ];
+    // Honour .gitignore (trivy has no option for it): skip what git ignores, passed through our pinned
+    // trivy config file because the list can be long. Relative paths resolve against the scan target.
+    // null = not a git checkout, or a case where skipping could hide findings => scan all.
+    // The config and ignore file are ALWAYS ours (trivy-hermetic.js): a repo's own trivy.yaml or
+    // .trivyignore must not change what we report.
+    const ignored = await listGitIgnored(repoPath);
+    args.push(...await hermeticTrivyArgs(reportDir, {
+      skipDirs: (ignored?.dirs || []).map(globEscape),
+      skipFiles: (ignored?.files || []).map(globEscape),
+    }));
+    args.push(repoPath);
     try {
       await execFileAsync(TRIVY_BIN, args, {
-        env: scannerEnv(), timeout: IAC_TIMEOUT_MS,
+        env: trivyEnv(), timeout: IAC_TIMEOUT_MS,
         maxBuffer: 32 * 1024 * 1024,
       });
     } catch (err) {
@@ -98,6 +112,11 @@ export async function scanIac(repoPath) {
     const raw = await readFile(reportPath, 'utf8');
     const json = raw.trim() ? JSON.parse(raw) : {};
     let findings = normalizeTrivyConfigResults(json, { repoRoot: repoPath });
+    // A tree holding both Terraform source and a cached plan makes Trivy report each finding
+    // twice, and the plan copy's path is relative to the plan's module root so it does not
+    // resolve from the repo root - breaking code context, blame and inline PR comments on half
+    // the results.
+    findings = dropDuplicatePlanFindings(findings);
     // DS-0002 ("Image user should not be 'root'") reads only Dockerfile instructions and never
     // resolves the base image's own config, so a final stage of e.g. distroless `:nonroot` — which
     // runs as uid 65532 — is reported as running as root. Drop those: the alternative is asking
@@ -108,6 +127,17 @@ export async function scanIac(repoPath) {
       try {
         const df = await readFile(path.join(repoPath, f.file), 'utf8');
         return finalStageIsNonRoot(df) ? null : f;
+      } catch { return f; }
+    }))).filter(Boolean);
+    // AWS-0015 ("CloudTrail should use Customer managed keys") cannot pass on CloudFormation: the
+    // CF adapter never reads KMSKeyId, so the check fails even against a literal key ARN, while the
+    // same config in Terraform passes. Left alone it is a HIGH no customer can ever clear. Drop it
+    // only where the template PROVES every trail sets a key; anything else => finding KEPT.
+    findings = (await Promise.all(findings.map(async (f) => {
+      if (!CLOUDTRAIL_KMS_CHECK_IDS.has(f.ruleId) || !f.file) return f;
+      try {
+        const tpl = await readFile(path.join(repoPath, f.file), 'utf8');
+        return everyTrailSetsKmsKey(tpl) ? null : f;
       } catch { return f; }
     }))).filter(Boolean);
     // Attach compliance frameworks + category by rule id (built-in AVD or SS-*).
@@ -122,6 +152,7 @@ export async function scanIac(repoPath) {
     // Enrich with the ±3-line code window + the introducing commit (git blame).
     await attachCodeContext(findings, repoPath);
     await attachBlame(findings, repoPath);
+    await applyInlineIgnores(findings, repoPath); // `shadowspan-ignore <check-id>: <reason>`
     return findings;
   } finally {
     await rm(reportDir, { recursive: true, force: true }).catch(() => {});

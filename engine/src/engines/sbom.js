@@ -18,7 +18,7 @@ import { promisify } from 'node:util';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { scannerEnv } from '../lib/scanner-env.js';
+import { hermeticTrivyArgs, trivyEnv } from '../lib/trivy-hermetic.js';
 
 import { parseCycloneDxComponents } from '../normalize.js';
 
@@ -60,10 +60,12 @@ export async function generateSbom(repoPath) {
       '--offline-scan',
       ...(LICENSE_FULL ? ['--license-full'] : []),
       '--timeout', `${Math.floor(SBOM_TIMEOUT_MS / 1000)}s`,
+      // Pinned config + empty ignore file: the repo's trivy.yaml / .trivyignore must not filter (trivy-hermetic.js).
+      ...await hermeticTrivyArgs(reportDir),
       repoPath,
     ];
     try {
-      await execFileAsync(TRIVY_BIN, args, { env: scannerEnv(), timeout: SBOM_TIMEOUT_MS, maxBuffer: 128 * 1024 * 1024 });
+      await execFileAsync(TRIVY_BIN, args, { env: trivyEnv(), timeout: SBOM_TIMEOUT_MS, maxBuffer: 128 * 1024 * 1024 });
     } catch (err) {
       // Trivy can exit non-zero while still writing a usable report; only treat
       // a missing report as a hard failure (same posture as iac.js/container.js).

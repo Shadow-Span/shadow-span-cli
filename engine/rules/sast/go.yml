@@ -11,6 +11,8 @@
 id: go-tls-insecure-skip-verify
 language: go
 severity: error
+metadata:
+  confidence: HIGH
 message: InsecureSkipVerify:true disables TLS certificate validation, enabling MITM (CWE-295).
 rule:
   pattern:
@@ -22,6 +24,8 @@ rule:
 id: go-exec-command-shell
 language: go
 severity: error
+metadata:
+  confidence: MEDIUM
 message: exec.Command invoking a shell with "-c" and a built string is a command-injection sink — pass argv directly instead (CWE-78).
 rule:
   any:
@@ -33,6 +37,8 @@ rule:
 id: go-sql-query-sprintf
 language: go
 severity: error
+metadata:
+  confidence: MEDIUM
 message: SQL built with fmt.Sprintf interpolates values into the query — use parameterized queries with placeholders (CWE-89).
 rule:
   any:
@@ -54,6 +60,8 @@ rule:
 id: go-weak-hash-md5
 language: go
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: MD5 is cryptographically broken — use crypto/sha256+ for security contexts (CWE-327).
 rule:
   any:
@@ -65,6 +73,8 @@ rule:
 id: go-weak-hash-sha1
 language: go
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: SHA-1 is cryptographically broken — use crypto/sha256+ for security contexts (CWE-327).
 rule:
   any:
@@ -76,6 +86,8 @@ rule:
 id: go-weak-cipher-des
 language: go
 severity: warning
+metadata:
+  confidence: HIGH
 message: DES/3DES is obsolete and weak — use crypto/aes (AES-GCM) (CWE-327).
 rule:
   any:
@@ -89,6 +101,8 @@ rule:
 id: go-weak-cipher-rc4
 language: go
 severity: warning
+metadata:
+  confidence: HIGH
 message: RC4 is a broken stream cipher — use crypto/aes (AES-GCM) (CWE-327).
 rule:
   pattern:
@@ -100,6 +114,8 @@ rule:
 id: go-ssrf-url-concat
 language: go
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: HTTP request to a URL built by string concatenation may be attacker-controlled (SSRF) — validate the host against an allowlist (CWE-918).
 rule:
   any:
@@ -115,6 +131,8 @@ rule:
 id: go-path-traversal-concat
 language: go
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: File path built by string concatenation may escape the intended directory (path traversal) — use filepath.Clean and confine under a base directory (CWE-22).
 rule:
   any:
@@ -132,6 +150,8 @@ rule:
 id: go-ssh-insecure-hostkey
 language: go
 severity: error
+metadata:
+  confidence: HIGH
 message: ssh.InsecureIgnoreHostKey disables SSH host-key verification, enabling MITM (CWE-295).
 rule:
   pattern: ssh.InsecureIgnoreHostKey()
@@ -139,6 +159,8 @@ rule:
 id: go-rsa-key-too-short
 language: go
 severity: error
+metadata:
+  confidence: HIGH
 message: RSA key shorter than 2048 bits is weak — generate at least 2048-bit keys (CWE-326).
 rule:
   any:
@@ -149,6 +171,8 @@ rule:
 id: go-weak-crypto-import
 language: go
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: Import of a broken/weak hashing or cipher package (md5/sha1/des/rc4/md4/ripemd160) — avoid in security contexts (CWE-327).
 rule:
   any:
@@ -174,6 +198,8 @@ rule:
 id: go-sql-query-concat
 language: go
 severity: error
+metadata:
+  confidence: MEDIUM
 message: SQL built with string concatenation interpolates values into the query — use parameterized queries with placeholders (CWE-89).
 rule:
   any:
@@ -193,6 +219,8 @@ rule:
 id: go-subprocess-context-shell
 language: go
 severity: error
+metadata:
+  confidence: MEDIUM
 message: exec.CommandContext invoking a shell with "-c" / syscall.Exec of a shell is a command-injection sink — pass argv directly instead (CWE-78).
 rule:
   any:
@@ -202,6 +230,8 @@ rule:
 id: go-template-html-unescaped
 language: go
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: template.HTML/JS/URL cast of a non-literal value bypasses contextual auto-escaping (XSS) — only cast trusted constants (CWE-79).
 rule:
   any:
@@ -222,6 +252,8 @@ constraints:
 id: go-mkdir-world-perms
 language: go
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: Directory created with world-writable 0777 permissions — restrict to least privilege (e.g. 0750) (CWE-276).
 rule:
   any:
@@ -233,6 +265,8 @@ rule:
 id: go-chmod-world-perms
 language: go
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: chmod to world-writable 0777 grants overly broad file permissions — restrict to least privilege (CWE-276).
 rule:
   any:
@@ -242,6 +276,8 @@ rule:
 id: go-writefile-world-perms
 language: go
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: os.WriteFile with world-readable/writable 0666 or 0777 permissions exposes file contents — restrict to 0600/0640 (CWE-276).
 rule:
   any:
@@ -253,6 +289,8 @@ rule:
 id: go-jwt-none-algorithm
 language: go
 severity: error
+metadata:
+  confidence: HIGH
 message: JWT "none" signing method accepts unsigned tokens — never use SigningMethodNone / UnsafeAllowNoneSignatureType for verification (CWE-347).
 rule:
   any:
@@ -266,6 +304,8 @@ rule:
 id: go-bind-all-interfaces
 language: go
 severity: info
+metadata:
+  confidence: LOW
 message: Listening on 0.0.0.0 binds the service to all network interfaces — bind to a specific address unless public exposure is intended (CWE-668).
 rule:
   any:
@@ -276,6 +316,8 @@ rule:
 id: go-pprof-import
 language: go
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: Blank import of net/http/pprof registers debug profiling handlers on the default mux, potentially exposing them publicly (CWE-200).
 rule:
   pattern:
@@ -285,6 +327,8 @@ rule:
 id: go-tls-min-version-low
 language: go
 severity: warning
+metadata:
+  confidence: HIGH
 message: tls.Config MinVersion below TLS 1.2 permits deprecated, insecure protocol versions — set MinVersion to tls.VersionTLS12 or higher (CWE-326).
 rule:
   any:

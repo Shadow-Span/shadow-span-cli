@@ -21,6 +21,7 @@ import { promisify } from 'node:util';
 import { scannerEnv } from '../lib/scanner-env.js';
 
 import { normalizeZapResults } from '../normalize.js';
+import { headerName, headerValue } from './nuclei.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -28,6 +29,56 @@ const ZAP_BIN = process.env.ZAP_PATH || 'zap.sh';
 // Whole-scan wall clock (spider + active). Active scanning is slow; default 20m,
 // override for big apps / tight CI windows.
 const ZAP_WALL_CLOCK_MS = Math.max(60_000, Number(process.env.APPSEC_ZAP_WALL_CLOCK_MS) || 20 * 60 * 1000);
+
+// Request-rate ceiling for EVERYTHING ZAP sends (spider, AJAX-spider browser traffic proxied through
+// ZAP, spec import, active scan). Default 20 req/s; a target's rateLimitRps may lower or raise it
+// within [1, 50]. Measured 2026-10-19 against a local request logger with ZAP 2.16.1 (2 vCPU, the
+// Cloud Run job's size): uncapped, the active scan averaged ~208 req/s and peaked at 1,050 in one
+// second; with this cap at 10 it held 10 per second (12 in the worst sliding 1-second window, the
+// limiter's first-request allowance).
+export const ZAP_DEFAULT_RPS = 20;
+export const ZAP_MAX_RPS = 50;
+// Concurrency caps (documented automation-framework job parameters). Defence in depth under the rate
+// ceiling — they bound how many slow requests can be outstanding at once on the target.
+//   activeScan.threadPerHost (default 2 x cores):
+//     https://www.zaproxy.org/docs/desktop/addons/automation-framework/job-ascan/
+//   spider.threadCount (default 2 x cores):
+//     https://www.zaproxy.org/docs/desktop/addons/spider/automation/
+const ZAP_THREADS_PER_HOST = 2;
+const ZAP_SPIDER_THREADS = 2;
+
+/** Requests/second ceiling for a scan: opts.rateLimitRps clamped to [1, ZAP_MAX_RPS]. */
+export function zapRateLimitRps(opts = {}) {
+  return clampInt(opts.rateLimitRps, 1, ZAP_MAX_RPS, ZAP_DEFAULT_RPS);
+}
+
+/**
+ * ZAP command line for a scan. The rate ceiling is the Network add-on's Rate Limit rule
+ * (https://www.zaproxy.org/docs/desktop/addons/network/options/ratelimit/ — "The maximum number of
+ * requests per second", applied to HTTP/HTTPS traffic), set with ZAP's documented `-config` option
+ * (https://www.zaproxy.org/docs/desktop/cmdline/). The automation framework has no job for it, so it
+ * cannot live in the plan. Keys are the add-on's own config keys, from RateLimitOptions.java at the
+ * network-v0.21.0 tag (the version bundled with ZAP 2.16.1):
+ *   https://github.com/zaproxy/zap-extensions/blob/network-v0.21.0/addOns/network/src/main/java/org/zaproxy/addon/network/internal/ratelimit/RateLimitOptions.java
+ * One rule, regex `.*`, groupBy RULE: every host ZAP contacts shares one budget, so an API spec
+ * hosted elsewhere or a redirect off-host cannot add to the rate. RateLimitRule.appliesToInitiator
+ * returns true for every initiator (same tag). Verified by measurement, not just by reading: see
+ * ZAP_DEFAULT_RPS above. Every value is a constant or a clamped integer and execFile runs no shell.
+ */
+export function buildZapArgs(planPath, opts = {}) {
+  const rps = zapRateLimitRps(opts);
+  const rule = 'network.ratelimit.rules.rule(0)';
+  return [
+    '-cmd',
+    '-config', `${rule}.description=shadow-span-scan-rate`,
+    '-config', `${rule}.enabled=true`,
+    '-config', `${rule}.regex=true`,
+    '-config', `${rule}.matchStr=.*`,
+    '-config', `${rule}.reqsPerSec=${rps}`,
+    '-config', `${rule}.groupBy=RULE`,
+    '-autorun', planPath,
+  ];
+}
 
 export async function isZapAvailable() {
   try {
@@ -44,6 +95,14 @@ export async function isZapAvailable() {
  *   - opts.apiSpec { format: openapi|graphql|soap, url } → import the spec (no crawl)
  *   - opts.browser → AJAX spider (Chrome, SPA) instead of the traditional spider
  *   - opts.active=false → passive baseline only (no activeScan)
+ *   - opts.headers { Name: value } → a `replacer` job, FIRST, that sets each header on every request
+ *     ZAP sends (spiders, AJAX-spider browser traffic proxied through ZAP, active scan). A req_header
+ *     rule "will be added" when the header is absent. No `initiators` = every initiator (verified by
+ *     running ZAP against a header-logging server, see the test).
+ *       https://www.zaproxy.org/docs/desktop/addons/replacer/automation/
+ *       https://www.zaproxy.org/docs/desktop/addons/replacer/
+ *   - concurrency: spider threadCount + activeScan threadPerHost are fixed small numbers. The
+ *     request-RATE ceiling is not in the plan — it is a -config on the command line (buildZapArgs).
  * @param {string} safeUrl  already-validated http(s) URL
  */
 export function buildZapPlan(safeUrl, opts = {}, { reportDir = '.', reportName = 'zap' } = {}) {
@@ -77,11 +136,19 @@ export function buildZapPlan(safeUrl, opts = {}, { reportDir = '.', reportName =
       ? `  - type: spiderAjax
     parameters: { context: ctx, url: "${safeUrl}", maxDuration: ${maxSpiderMins}, browserId: chrome-headless, numberOfBrowsers: 2 }`
       : `  - type: spider
-    parameters: { context: ctx, url: "${safeUrl}", maxDuration: ${maxSpiderMins} }`;
+    parameters: { context: ctx, url: "${safeUrl}", maxDuration: ${maxSpiderMins}, threadCount: ${ZAP_SPIDER_THREADS} }`;
   }
+  // JSON strings are valid YAML double-quoted scalars, so JSON.stringify escapes safely.
+  const headers = Object.entries(opts.headers || {});
+  const replacerJob = headers.length
+    ? `  - type: replacer
+    parameters: { deleteAllRules: true }
+    rules:
+${headers.map(([k, v]) => `      - { description: ${JSON.stringify(`identity ${headerName(k)}`)}, matchType: req_header, matchString: ${JSON.stringify(headerName(k))}, matchRegex: false, replacementString: ${JSON.stringify(headerValue(v))}, tokenProcessing: false }`).join('\n')}`
+    : '';
   const activeJob = active
     ? `  - type: activeScan
-    parameters: { context: ctx, maxScanDurationInMins: ${maxScanMins}, policy: "Default Policy" }`
+    parameters: { context: ctx, maxScanDurationInMins: ${maxScanMins}, threadPerHost: ${ZAP_THREADS_PER_HOST}, policy: "Default Policy" }`
     : '';
 
   return `env:
@@ -90,7 +157,7 @@ export function buildZapPlan(safeUrl, opts = {}, { reportDir = '.', reportName =
       urls: [ "${safeUrl}" ]
   parameters: { failOnError: false, failOnWarning: false, progressToStdout: true }
 jobs:
-${discoveryJob}
+${replacerJob ? replacerJob + '\n' : ''}${discoveryJob}
   - type: passiveScan-wait
     parameters: { maxDuration: 5 }
 ${activeJob ? activeJob + '\n' : ''}  - type: report
@@ -107,6 +174,8 @@ ${activeJob ? activeJob + '\n' : ''}  - type: report
  * @param {object}  [opts.apiSpec]        API target: { format: 'openapi'|'graphql'|'soap', url } — import the spec instead of crawling
  * @param {number}  [opts.maxSpiderMins=3]
  * @param {number}  [opts.maxScanMins=10]
+ * @param {object}  [opts.headers]        set on every request (replacer job); the server passes SCANNER_HEADERS
+ * @param {number}  [opts.rateLimitRps=20] ceiling on requests/second for the whole scan, clamped to [1, 50]
  * @returns {Promise<Array>} normalized type=DAST findings
  */
 export async function scanZap(targetUrl, opts = {}) {
@@ -133,7 +202,7 @@ export async function scanZap(targetUrl, opts = {}) {
   try {
     await writeFile(planPath, plan, 'utf8');
     try {
-      await execFileAsync(ZAP_BIN, ['-cmd', '-autorun', planPath], {
+      await execFileAsync(ZAP_BIN, buildZapArgs(planPath, opts), {
         env: scannerEnv(), timeout: ZAP_WALL_CLOCK_MS,
         maxBuffer: 64 * 1024 * 1024,
       });

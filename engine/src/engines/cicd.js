@@ -20,7 +20,7 @@
 import { readdir, readFile, lstat } from 'node:fs/promises';
 import path from 'node:path';
 
-import { buildIdentityKey, FINDING_TYPES } from '../normalize.js';
+import { buildIdentityKey, confidenceFor, FINDING_TYPES } from '../normalize.js';
 
 const MAX_FILE_BYTES = 256 * 1024; // workflow files are tiny; cap defends against junk
 const WORKFLOW_DIR = path.join('.github', 'workflows');
@@ -33,7 +33,13 @@ const UNTRUSTED_EXPR =
 
 // A pinned action ref is a 40-char hex commit SHA. Anything else (@v4, @main,
 // @master, a semver tag) is mutable and a supply-chain risk.
-const UNPINNED_USES = /^\s*-?\s*uses:\s*["']?([\w.-]+\/[\w.-]+)@([^\s"'#]+)/;
+//
+// The optional third group is a PATH inside the repo: `owner/repo/path@ref` is how
+// sub-actions (github/codeql-action/upload-sarif@v4) and reusable workflows
+// (org/repo/.github/workflows/x.yml@main) are referenced. Without it the match
+// needed `@` straight after `owner/repo`, so every sub-path action was a silent
+// false negative — the tag on it is exactly as mutable.
+const UNPINNED_USES = /^\s*-?\s*uses:\s*["']?([\w.-]+\/[\w.-]+(?:\/[\w./-]+)?)@([^\s"'#]+)/;
 const SHA40 = /^[0-9a-f]{40}$/i;
 
 const CURL_PIPE_SHELL = /\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(ba)?sh\b/i;
@@ -75,6 +81,7 @@ function mkFinding(ruleId, file, line, snippet, extra = '') {
     cwe: meta.cwe,
     evidence: { engine: 'cicd-posture', rule: ruleId, snippet: (snippet || '').trim().slice(0, 300) },
   };
+  finding.confidence = confidenceFor(finding);
   finding.identityKey = buildIdentityKey(finding);
   return finding;
 }

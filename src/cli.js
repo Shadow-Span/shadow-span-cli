@@ -12,7 +12,7 @@ import { parseArgs } from 'node:util';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { access, writeFile, chmod } from 'node:fs/promises';
-import { evaluateGate, FAIL_ON_LEVELS, scanDast, scanZap, preflight, formatPreflightFailure } from '../engine/src/index.js';
+import { evaluateGate, FAIL_ON_LEVELS, MIN_CONFIDENCE_LEVELS, scanDast, scanZap, preflight, formatPreflightFailure } from '../engine/src/index.js';
 import { applyPathExclusions } from '../engine/src/lib/path-exclude.js';
 import { loadSuppressionFile, applySuppressions, SUPPRESSION_FILENAME } from '../engine/src/suppression-file.js';
 import { sanitizeForLog } from '../engine/src/redact.js';
@@ -23,7 +23,7 @@ import { buildPayload, reportScan, buildDastPayload, reportDastScan } from './re
 import { postPrFeedback, detectProvider } from './reporters/index.js';
 import { toSarif } from './formats/sarif.js';
 import { toCodeQuality } from './formats/gitlab-codequality.js';
-import { collectGitInfo, changedFiles, inferDiffBase } from './git-info.js';
+import { collectGitInfo, changedFiles, branchCommits, inferDiffBase } from './git-info.js';
 import { resolveConfig, saveAuth, DEFAULT_API_URL } from './config.js';
 import { loadIgnore, applyIgnore, IGNORE_FILENAME } from './ignore.js';
 
@@ -49,6 +49,9 @@ SCAN OPTIONS
   --diff             mark this a partial scan (does not close prior findings)
   --fail-on <level>  none|low|medium|high|critical|unknown (default: high)
                      'unknown' blocks EVERY finding, including unscored ones
+  --min-confidence <level>  low|medium|high (default: low — every finding gates).
+                     Findings below it are still reported but do not fail the gate.
+                     Malware and findings with no confidence always gate.
   --mode <m>         block (default: exit 1 on findings≥fail-on) | alert (warn, exit 0)
   --soft-fail        alias for --mode alert (never exit non-zero on findings)
   --report           POST findings to the Shadow Span platform (needs an API key)
@@ -116,6 +119,7 @@ const OPTIONS = {
   browser: { type: 'boolean' },
   passive: { type: 'boolean' },
   'fail-on': { type: 'string' },
+  'min-confidence': { type: 'string' },
   mode: { type: 'string' },
   source: { type: 'string' },
   output: { type: 'string' },
@@ -225,6 +229,13 @@ async function cmdScan(flags, restPositionals, io) {
     io.error(`Invalid --fail-on '${failOnRaw}'. Use one of: ${FAIL_ON_LEVELS.join(' | ')}`);
     return 2;
   }
+  // Same rule as --fail-on: a typo must never quietly change what the gate counts.
+  const minConfRaw = flags['min-confidence'];
+  const minConfidence = minConfRaw === undefined ? 'low' : String(minConfRaw).toLowerCase();
+  if (!MIN_CONFIDENCE_LEVELS.includes(minConfidence)) {
+    io.error(`Invalid --min-confidence '${minConfRaw}'. Use one of: ${MIN_CONFIDENCE_LEVELS.join(' | ')}`);
+    return 2;
+  }
   const scanType = (flags.staged || flags.diff) ? 'diff' : 'full';
   const source = flags.source || (flags.staged ? 'pre-commit' : 'cli');
   const output = flags.output === 'json' ? 'json' : 'rich';
@@ -260,6 +271,8 @@ async function cmdScan(flags, restPositionals, io) {
   let engineOpts = {};
   let orgPathExclusions = [];
   let orgSuppressions = [];
+  let rejectedInline = new Map(); // identityKey -> the reason an admin rejected
+  let settingsFetched = false;
   if (wantReport || !flags.staged) {
     const cfg = await resolveConfig(flags);
     if (cfg.apiKey) {
@@ -269,8 +282,13 @@ async function cmdScan(flags, restPositionals, io) {
       const s = await fetchAppSecSettings({ apiUrl: cfg.apiUrl, apiKey: cfg.apiKey, repo });
       if (s) {
         if (s.secretAllowlist?.length) engineOpts.allowlistRegexes = s.secretAllowlist;
+        if (s.secretFingerprintKey) engineOpts.fingerprintKey = s.secretFingerprintKey;
         orgPathExclusions = s.pathExclusions || [];
         orgSuppressions = s.suppressionRules || [];
+        settingsFetched = true;
+        for (const r of s.rejectedInlineIgnores || []) {
+          if (r && typeof r.identityKey === 'string' && typeof r.reason === 'string') rejectedInline.set(r.identityKey, r.reason);
+        }
         if (output !== 'json' && (s.secretAllowlist?.length || orgPathExclusions.length || orgSuppressions.length)) {
           io.error(`  org settings: ${s.secretAllowlist?.length || 0} secret-allowlist, `
             + `${orgPathExclusions.length} path-exclusion, ${orgSuppressions.length} suppression rule(s)`);
@@ -370,6 +388,46 @@ async function cmdScan(flags, restPositionals, io) {
     }
   }
 
+  // ── In-code ignores (`shadowspan-ignore <rule>: <reason>`) ──────────────────────────────────
+  // The engine marked these (inline-ignore.js); here they leave the gate the same way a suppression
+  // does, and are carried in the SARIF and the upload with their reason and the commit that added
+  // the comment. They are never dropped: the platform shows them under "Ignored in code".
+  {
+    // An ignore an admin rejected on the platform (same finding, same reason) does not count.
+    const rejected = findings.filter((f) => f.inlineIgnore && rejectedInline.get(f.identityKey) === f.inlineIgnore.reason);
+    if (rejected.length && output !== 'json') {
+      io.error(`  ${rejected.length} in-code ignore(s) were rejected on the platform and still gate:`);
+      for (const f of rejected) io.error(`    ${sanitizeForLog(f.ruleId, 100)} at ${sanitizeForLog(f.file, 200)}:${f.line}`);
+    }
+    const inline = findings.filter((f) => f.inlineIgnore && !rejected.includes(f));
+    if (inline.length) {
+      findings = findings.filter((f) => !inline.includes(f));
+      for (const f of inline) {
+        suppressedFindings.push({
+          finding: f,
+          rule: {
+            matchType: 'INLINE',
+            value: f.ruleId,
+            reason: f.inlineIgnore.reason,
+            origin: 'inline',
+            line: f.inlineIgnore.line,
+            author: f.inlineIgnore.commit?.author ?? null,
+          },
+        });
+      }
+      if (output !== 'json') {
+        io.error(`  ${inline.length} finding(s) ignored in code:`);
+        if (!settingsFetched) {
+          io.error('  ⚠ the platform was not checked for rejected ignores (no API key, or settings unreachable): an ignore an admin rejected still passes this gate');
+        }
+        for (const f of inline) {
+          const by = f.inlineIgnore.commit?.author ? ` — added by ${sanitizeForLog(f.inlineIgnore.commit.author, 80)}` : ' — not committed yet';
+          io.error(`    ${sanitizeForLog(f.ruleId, 100)} at ${sanitizeForLog(f.file, 200)}:${f.inlineIgnore.line}${by} — ${sanitizeForLog(f.inlineIgnore.reason)}`);
+        }
+      }
+    }
+  }
+
   // ── PR gating ───────────────────────────────────────────────────────────────────────────────
   // With --diff-base, the GATE judges only findings in files this branch changed, while the report
   // still carries EVERYTHING. That split is the point: a repo with pre-existing findings otherwise
@@ -404,14 +462,29 @@ async function cmdScan(flags, restPositionals, io) {
         io.error('  (in CI this usually means a shallow checkout; use fetch-depth: 0)');
       }
     } else {
-      gateFindings = findings.filter((f) => f.file && changed.has(f.file));
+      // A secret is found in HISTORY (gitleaks walks every commit) and carries the commit it was found
+      // in. Judging it by file alone failed a PR for a secret-shaped comment committed on the base
+      // branch two months earlier, just because the PR touched that file (2026-10-16, gcp-checks.js —
+      // reported at the OLD commit's line 906, while today's line is 1174). The PR is accountable for
+      // secrets ITS commits introduced; older ones stay in the full report. Commits unknown → file rule.
+      const ours = await branchCommits(repoPath, diffBase);
+      // Commit known → the commit decides, whether or not the file is still in the diff: a secret this
+      // branch added and then deleted is still in its history (and in main's after a merge commit), so
+      // "the file is no longer changed" must not excuse it (QA H2, 2026-10-16).
+      const inScope = (f) => {
+        if (f.type === 'SECRET' && f.commit && ours) return ours.has(f.commit);
+        return Boolean(f.file && changed.has(f.file));
+      };
+      gateFindings = findings.filter(inScope);
       if (output !== 'json') {
         io.error(`  gate scoped to ${changed.size} changed file(s): ${gateFindings.length} of ${findings.length} finding(s) in scope`);
+        const older = findings.filter((f) => f.type === 'SECRET' && f.commit && ours && !ours.has(f.commit) && f.file && changed.has(f.file)).length;
+        if (older) io.error(`  ${older} secret finding(s) in changed files were committed before this branch — reported, not gated`);
       }
     }
   }
 
-  const gate = evaluateGate(gateFindings, { failOn, softFail: alertOnly });
+  const gate = evaluateGate(gateFindings, { failOn, softFail: alertOnly, minConfidence });
 
   // The gate judges a SUBSET (this PR's changed files) while every renderer lists ALL findings.
   // Counting the two populations with one number is how the PR comment came to read "5 high" above

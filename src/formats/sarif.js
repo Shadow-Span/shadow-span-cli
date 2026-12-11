@@ -3,6 +3,9 @@
 // with NO PR token required. Also consumed by other SARIF-aware tools.
 
 const LEVEL = { CRITICAL: 'error', HIGH: 'error', MEDIUM: 'warning', LOW: 'note', UNKNOWN: 'note' };
+// GitHub code scanning orders results by the rule's `precision` (very-high|high|medium|low):
+// https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/sarif-support-for-code-scanning
+const PRECISION = { HIGH: 'high', MEDIUM: 'medium', LOW: 'low' };
 
 /**
  * @param {Array} findings              findings that still stand (these gate)
@@ -26,7 +29,7 @@ export function toSarif(findings = [], { version = '0.1.0', toolUri = 'https://s
         id: f.ruleId,
         name: f.ruleName || f.ruleId,
         shortDescription: { text: (f.ruleName || f.ruleId).slice(0, 200) },
-        ...(f.cwe ? { properties: { tags: [f.cwe, f.type] } } : { properties: { tags: [f.type] } }),
+        properties: { tags: f.cwe ? [f.cwe, f.type] : [f.type], ...(PRECISION[f.confidence] ? { precision: PRECISION[f.confidence] } : {}) },
       });
     }
   }
@@ -48,13 +51,16 @@ export function toSarif(findings = [], { version = '0.1.0', toolUri = 'https://s
     // suppressed; GitHub code scanning renders it as such instead of an alert.
     ...(suppression ? {
       suppressions: [{
-        kind: 'external',
+        // SARIF 2.1.0 §3.35.2: `inSource` = suppressed by a comment in the code; `external` = by a
+        // file or setting outside it.
+        kind: suppression.origin === 'inline' ? 'inSource' : 'external',
         justification: suppression.reason || '(no reason recorded)',
         ...(suppression.expiresOn ? { properties: { expiresOn: suppression.expiresOn } } : {}),
       }],
     } : {}),
     properties: {
       severity: f.severity,
+      ...(f.confidence ? { confidence: f.confidence } : {}),
       type: f.type,
       ...(f.packageName ? { package: f.packageName, fixedVersion: f.fixedVersion } : {}),
     },

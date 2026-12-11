@@ -9,6 +9,8 @@
 id: c-command-system
 language: c
 severity: error
+metadata:
+  confidence: MEDIUM
 message: system() runs a string through /bin/sh — a command-injection sink with any non-constant input (CWE-78).
 rule:
   pattern:
@@ -18,6 +20,8 @@ rule:
 id: c-command-popen
 language: c
 severity: error
+metadata:
+  confidence: MEDIUM
 message: popen() runs a string through the shell — a command-injection sink with any non-constant input (CWE-78).
 rule:
   pattern:
@@ -29,6 +33,8 @@ rule:
 id: c-unsafe-strcpy
 language: c
 severity: error
+metadata:
+  confidence: MEDIUM
 message: strcpy()/strcat() perform no bounds checking — classic buffer-overflow sinks. Use strlcpy/strncpy with explicit sizes (CWE-120).
 rule:
   any:
@@ -42,6 +48,8 @@ rule:
 id: c-unsafe-sprintf
 language: c
 severity: error
+metadata:
+  confidence: MEDIUM
 message: sprintf()/vsprintf() have no output-bounds limit — buffer-overflow sink. Use snprintf/vsnprintf with a size (CWE-120).
 rule:
   any:
@@ -55,6 +63,8 @@ rule:
 id: c-unsafe-gets
 language: c
 severity: error
+metadata:
+  confidence: HIGH
 message: gets() cannot be used safely — it has no bounds limit and is removed from C11. Use fgets() (CWE-242).
 rule:
   pattern:
@@ -66,6 +76,8 @@ rule:
 id: c-format-string-printf
 language: c
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: printf/fprintf/syslog with a non-constant format string is a format-string vulnerability — use a literal "%s" format (CWE-134).
 rule:
   any:
@@ -83,6 +95,8 @@ constraints:
 id: c-weak-hash-md5
 language: c
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: MD5 is cryptographically broken — use SHA-256+ for security contexts (CWE-327).
 rule:
   any:
@@ -96,6 +110,8 @@ rule:
 id: c-weak-hash-sha1
 language: c
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: SHA-1 is cryptographically broken — use SHA-256+ for security contexts (CWE-327).
 rule:
   any:
@@ -111,6 +127,8 @@ rule:
 id: c-insecure-rand
 language: c
 severity: info
+metadata:
+  confidence: LOW
 message: rand()/random() are not cryptographically secure — use a CSPRNG (getrandom/arc4random) for tokens, keys, or nonces (CWE-338).
 rule:
   any:
@@ -126,6 +144,8 @@ rule:
 id: c-tls-curl-verify-disabled
 language: c
 severity: error
+metadata:
+  confidence: HIGH
 message: Setting CURLOPT_SSL_VERIFYPEER/VERIFYHOST to 0 disables TLS certificate validation, enabling MITM (CWE-295).
 rule:
   any:
@@ -139,6 +159,8 @@ rule:
 id: c-tls-openssl-verify-none
 language: c
 severity: error
+metadata:
+  confidence: HIGH
 message: SSL_CTX_set_verify(..., SSL_VERIFY_NONE, ...) disables certificate validation, enabling MITM (CWE-295).
 rule:
   pattern:
@@ -149,6 +171,8 @@ rule:
 id: c-scanf-unbounded
 language: c
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: scanf()/fscanf()/sscanf() with %s and no field width can overflow the destination buffer. Use a width specifier (%63s) or fgets() (CWE-120).
 rule:
   any:
@@ -165,6 +189,8 @@ rule:
 id: c-insecure-temp
 language: c
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: tmpnam()/tempnam()/mktemp() create predictable temp filenames open to a TOCTOU race or symlink attack. Use mkstemp() (CWE-377).
 rule:
   any:
@@ -181,6 +207,8 @@ rule:
 id: c-alloca
 language: c
 severity: warning
+metadata:
+  confidence: LOW
 message: alloca() allocates on the stack with no failure check — an attacker-influenced size can blow the stack. Use a bounded heap allocation (CWE-770).
 rule:
   pattern:
@@ -190,6 +218,8 @@ rule:
 id: c-atoi-no-error
 language: c
 severity: info
+metadata:
+  confidence: LOW
 message: atoi()/atol()/atoll() cannot report conversion errors or overflow — out-of-range input yields undefined results. Use strtol() with errno checking (CWE-190).
 rule:
   any:
@@ -206,6 +236,8 @@ rule:
 id: c-malloc-mul-overflow
 language: c
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: malloc()/realloc() with a multiplied size can integer-overflow, allocating less memory than intended and leading to a heap overflow. Use calloc() or check the product (CWE-190).
 rule:
   any:
@@ -219,6 +251,8 @@ rule:
 id: c-chmod-world-permission
 language: c
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: chmod() with a world-writable/readable mode (0777/0666) exposes the file to any local user. Restrict to the owner (CWE-732).
 rule:
   any:
@@ -232,6 +266,8 @@ rule:
 id: c-srand-predictable-seed
 language: c
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: Seeding srand() with time()/getpid() makes the PRNG sequence predictable — never use it for security tokens, keys, or nonces. Use a CSPRNG (CWE-338).
 rule:
   any:
@@ -245,6 +281,8 @@ rule:
 id: c-strtok-not-reentrant
 language: c
 severity: info
+metadata:
+  confidence: LOW
 message: strtok() is not thread-safe and mutates its input buffer in place — concurrent use corrupts state. Use strtok_r() (CWE-330).
 rule:
   pattern:
@@ -254,6 +292,8 @@ rule:
 id: c-exec-path-search
 language: c
 severity: warning
+metadata:
+  confidence: LOW
 message: execlp()/execvp() search PATH for the binary — an attacker who controls PATH or the working directory can substitute a malicious executable. Use an absolute path with execl()/execv() (CWE-78).
 rule:
   any:
@@ -267,6 +307,8 @@ rule:
 id: c-realpath-fixed-buffer
 language: c
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: realpath() with a caller-supplied buffer overflows if the resolved path exceeds PATH_MAX. Pass NULL so realpath() allocates (CWE-120).
 rule:
   pattern:
@@ -278,6 +320,8 @@ constraints:
 id: c-setuid-unchecked
 language: c
 severity: info
+metadata:
+  confidence: MEDIUM
 message: The return value of setuid()/setgid() must be checked — if it fails the process keeps elevated privileges, defeating the privilege drop (CWE-252).
 rule:
   any:

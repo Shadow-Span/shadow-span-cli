@@ -5,6 +5,8 @@
 id: java-runtime-exec
 language: java
 severity: error
+metadata:
+  confidence: MEDIUM
 message: Runtime.exec with a built command string is a command-injection sink — use ProcessBuilder with an argv list and no shell (CWE-78).
 rule:
   any:
@@ -18,6 +20,8 @@ constraints:
 id: java-sql-statement-concat
 language: java
 severity: error
+metadata:
+  confidence: MEDIUM
 message: JDBC Statement executed with a concatenated SQL string interpolates values into the query — use a PreparedStatement with bind parameters (CWE-89).
 rule:
   any:
@@ -30,12 +34,16 @@ rule:
 id: java-object-input-stream
 language: java
 severity: error
+metadata:
+  confidence: MEDIUM
 message: Deserializing untrusted data with ObjectInputStream.readObject executes gadget chains — remote code execution (CWE-502).
 rule: { pattern: new ObjectInputStream($X) }
 ---
 id: java-xmldecoder
 language: java
 severity: error
+metadata:
+  confidence: MEDIUM
 message: java.beans.XMLDecoder on untrusted XML instantiates arbitrary classes — remote code execution (CWE-502).
 rule: { pattern: new XMLDecoder($$$A) }
 
@@ -44,6 +52,8 @@ rule: { pattern: new XMLDecoder($$$A) }
 id: java-xxe-disallow-doctype-false
 language: java
 severity: error
+metadata:
+  confidence: HIGH
 message: Setting the disallow-doctype-decl feature to false (or not enabling it) leaves the XML parser open to XXE — enable it / disable external entities (CWE-611).
 rule:
   pattern: $F.setFeature("http://apache.org/xml/features/disallow-doctype-decl", false)
@@ -53,18 +63,47 @@ rule:
 id: java-weak-hash-md5
 language: java
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: MD5 is cryptographically broken — use SHA-256+ for security contexts (CWE-327).
-rule: { pattern: MessageDigest.getInstance("MD5") }
+# Matched by kind, not exact text (2026-10-12): the old `pattern: MessageDigest.getInstance("MD5")`
+# missed the fully-qualified java.security.MessageDigest, lower-case names (Java algorithm names are
+# case-insensitive), and the (algorithm, provider) overload — 0 of OWASP Benchmark's 129 weak-hash
+# cases. The algorithm must be a string literal; one read from config is invisible to any code rule.
+rule:
+  kind: method_invocation
+  all:
+    - has: { field: name, regex: "^getInstance$" }
+    - has: { field: object, regex: "(^|\\.)MessageDigest$" }
+    - has:
+        field: arguments
+        has: { nthChild: 1, kind: string_literal, regex: "(?i)^\"(md5|md4|md2)\"$" }
 ---
 id: java-weak-hash-sha1
 language: java
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: SHA-1 is cryptographically broken — use SHA-256+ for security contexts (CWE-327).
-rule: { pattern: MessageDigest.getInstance("SHA-1") }
+# SHA, SHA1 and SHA-1 are all SHA-1 in the JDK. Matched by kind, not exact text (2026-10-12): the old
+# `pattern: MessageDigest.getInstance("SHA-1")` also
+# missed the fully-qualified java.security.MessageDigest, lower-case names (Java algorithm names are
+# case-insensitive), and the (algorithm, provider) overload — 0 of OWASP Benchmark's 129 weak-hash
+# cases. The algorithm must be a string literal; one read from config is invisible to any code rule.
+rule:
+  kind: method_invocation
+  all:
+    - has: { field: name, regex: "^getInstance$" }
+    - has: { field: object, regex: "(^|\\.)MessageDigest$" }
+    - has:
+        field: arguments
+        has: { nthChild: 1, kind: string_literal, regex: "(?i)^\"(sha|sha1|sha-1)\"$" }
 ---
 id: java-weak-cipher
 language: java
 severity: warning
+metadata:
+  confidence: HIGH
 message: Weak/ECB cipher transformation — use AES/GCM (authenticated) instead of DES/3DES/RC4/Blowfish or ECB mode (CWE-327).
 rule:
   pattern: Cipher.getInstance($ALG)
@@ -76,6 +115,8 @@ constraints:
 id: java-tls-allow-all-hostnames
 language: java
 severity: error
+metadata:
+  confidence: HIGH
 message: NoopHostnameVerifier / ALLOW_ALL hostname verification disables TLS hostname checks, enabling MITM (CWE-295).
 rule:
   any:
@@ -88,6 +129,8 @@ rule:
 id: java-insecure-random
 language: java
 severity: info
+metadata:
+  confidence: MEDIUM
 message: java.util.Random is predictable — use java.security.SecureRandom for tokens, keys, nonces, or IDs (CWE-330).
 rule: { pattern: new Random($$$A) }
 
@@ -96,6 +139,8 @@ rule: { pattern: new Random($$$A) }
 id: java-ssrf-url-concat
 language: java
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: URL/connection opened to an address built by string concatenation may be attacker-controlled (SSRF) — validate the host against an allowlist (CWE-918).
 rule:
   any:
@@ -107,6 +152,8 @@ rule:
 id: java-path-traversal-concat
 language: java
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: File path built by string concatenation may escape the intended directory (path traversal) — canonicalize and confine under a base directory (CWE-22).
 rule:
   any:
@@ -118,6 +165,8 @@ rule:
 id: java-scriptengine-eval
 language: java
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: ScriptEngine.eval executes script source — passing untrusted input enables code injection (CWE-94).
 rule:
   pattern: { context: '$E.eval($X)', selector: method_invocation }
@@ -128,6 +177,8 @@ constraints:
 id: java-weak-cipher-mode
 language: java
 severity: warning
+metadata:
+  confidence: HIGH
 message: Weak or ECB-mode cipher transformation — DES/3DES/RC4/Blowfish and ECB mode are broken; use AES/GCM (CWE-327).
 rule:
   pattern: Cipher.getInstance($ALG)
@@ -137,12 +188,16 @@ constraints:
 id: java-xxe-saxparser
 language: java
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: SAXParserFactory created without disabling DOCTYPE/external entities is vulnerable to XXE — set disallow-doctype-decl and disable external-general-entities (CWE-611).
 rule: { pattern: SAXParserFactory.newInstance() }
 ---
 id: java-xxe-xmlinputfactory
 language: java
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: XMLInputFactory created without IS_SUPPORTING_EXTERNAL_ENTITIES=false / SUPPORT_DTD=false is vulnerable to XXE (CWE-611).
 rule:
   any:
@@ -152,12 +207,16 @@ rule:
 id: java-xxe-transformerfactory
 language: java
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: TransformerFactory created without ACCESS_EXTERNAL_DTD/ACCESS_EXTERNAL_STYLESHEET locked down is vulnerable to XXE/SSRF — set both to the empty string (CWE-611).
 rule: { pattern: TransformerFactory.newInstance() }
 ---
 id: java-hostname-verifier-allow-all
 language: java
 severity: error
+metadata:
+  confidence: HIGH
 message: Installing a HostnameVerifier that always returns true disables TLS hostname checks, enabling MITM (CWE-295).
 rule:
   pattern: { context: 'HttpsURLConnection.setDefaultHostnameVerifier($V)', selector: method_invocation }
@@ -165,6 +224,8 @@ rule:
 id: java-spring-csrf-disable
 language: java
 severity: warning
+metadata:
+  confidence: HIGH
 message: Spring Security CSRF protection disabled — state-changing endpoints become forgeable (CWE-352).
 rule:
   any:
@@ -174,6 +235,8 @@ rule:
 id: java-spring-cors-wildcard
 language: java
 severity: warning
+metadata:
+  confidence: HIGH
 message: CORS configured with a wildcard origin lets any site read authenticated responses — pin explicit origins (CWE-942).
 rule:
   any:
@@ -184,6 +247,8 @@ rule:
 id: java-open-redirect-sendredirect
 language: java
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: HttpServletResponse.sendRedirect with a non-literal target may redirect to an attacker-controlled URL (open redirect) — validate against an allowlist (CWE-601).
 rule:
   pattern: $R.sendRedirect($X)
@@ -193,12 +258,16 @@ constraints:
 id: java-setaccessible-true
 language: java
 severity: info
+metadata:
+  confidence: LOW
 message: setAccessible(true) bypasses Java access controls and can break encapsulation/security managers — confirm the reflective access is required (CWE-470).
 rule: { pattern: $F.setAccessible(true) }
 ---
 id: java-classforname-dynamic
 language: java
 severity: warning
+metadata:
+  confidence: LOW
 message: Class.forName with a non-literal class name allows unsafe reflection / unexpected class loading from untrusted input (CWE-470).
 rule:
   pattern: Class.forName($X)
@@ -208,6 +277,8 @@ constraints:
 id: java-cookie-insecure-flag
 language: java
 severity: warning
+metadata:
+  confidence: HIGH
 message: Cookie created with setSecure(false)/setHttpOnly(false) is sent over plaintext or readable from JavaScript — set both to true for session cookies (CWE-614).
 rule:
   any:
@@ -217,6 +288,8 @@ rule:
 id: java-securerandom-seeded
 language: java
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: Seeding SecureRandom with a constant (constructor seed or setSeed) makes its output predictable — let it self-seed (CWE-330).
 rule:
   any:
@@ -228,6 +301,8 @@ constraints:
 id: java-zip-slip
 language: java
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: Building a destination File from an archive entry name (entry.getName()) without validation allows Zip Slip path traversal — verify the resolved path stays under the target directory (CWE-22).
 rule:
   pattern: new File($DIR, $ENTRY.getName())
@@ -235,6 +310,8 @@ rule:
 id: java-ldap-search-dynamic
 language: java
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: DirContext.search with a non-literal filter built from input is vulnerable to LDAP injection — use encoded search controls / parameterized filters (CWE-90).
 rule:
   pattern: $CTX.search($BASE, $FILTER, $$$REST)
@@ -244,6 +321,8 @@ constraints:
 id: java-log4j-jndi-literal
 language: java
 severity: error
+metadata:
+  confidence: HIGH
 message: String literal containing a JNDI lookup template (${jndi:...}) is a Log4Shell-class expression-injection payload/sink (CWE-917).
 rule:
   pattern: $X

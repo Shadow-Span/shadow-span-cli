@@ -5,6 +5,8 @@
 id: cpp-command-system
 language: cpp
 severity: error
+metadata:
+  confidence: MEDIUM
 message: system() runs a string through /bin/sh — a command-injection sink with any non-constant input (CWE-78).
 rule:
   pattern:
@@ -14,6 +16,8 @@ rule:
 id: cpp-command-popen
 language: cpp
 severity: error
+metadata:
+  confidence: MEDIUM
 message: popen() runs a string through the shell — a command-injection sink with any non-constant input (CWE-78).
 rule:
   pattern:
@@ -25,6 +29,8 @@ rule:
 id: cpp-unsafe-strcpy
 language: cpp
 severity: error
+metadata:
+  confidence: MEDIUM
 message: strcpy()/strcat() perform no bounds checking — classic buffer-overflow sinks. Use strlcpy/strncpy with explicit sizes (CWE-120).
 rule:
   any:
@@ -38,6 +44,8 @@ rule:
 id: cpp-unsafe-sprintf
 language: cpp
 severity: error
+metadata:
+  confidence: MEDIUM
 message: sprintf()/vsprintf() have no output-bounds limit — buffer-overflow sink. Use snprintf/vsnprintf with a size (CWE-120).
 rule:
   any:
@@ -51,6 +59,8 @@ rule:
 id: cpp-unsafe-gets
 language: cpp
 severity: error
+metadata:
+  confidence: HIGH
 message: gets() cannot be used safely — it has no bounds limit and is removed from C11. Use fgets() (CWE-242).
 rule:
   pattern:
@@ -62,6 +72,8 @@ rule:
 id: cpp-format-string-printf
 language: cpp
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: printf/fprintf/syslog with a non-constant format string is a format-string vulnerability — use a literal "%s" format (CWE-134).
 rule:
   any:
@@ -79,6 +91,8 @@ constraints:
 id: cpp-weak-hash-md5
 language: cpp
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: MD5 is cryptographically broken — use SHA-256+ for security contexts (CWE-327).
 rule:
   any:
@@ -92,6 +106,8 @@ rule:
 id: cpp-weak-hash-sha1
 language: cpp
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: SHA-1 is cryptographically broken — use SHA-256+ for security contexts (CWE-327).
 rule:
   any:
@@ -107,6 +123,8 @@ rule:
 id: cpp-insecure-rand
 language: cpp
 severity: info
+metadata:
+  confidence: LOW
 message: rand()/random() are not cryptographically secure — use a CSPRNG (getrandom/arc4random) for tokens, keys, or nonces (CWE-338).
 rule:
   any:
@@ -122,6 +140,8 @@ rule:
 id: cpp-tls-curl-verify-disabled
 language: cpp
 severity: error
+metadata:
+  confidence: HIGH
 message: Setting CURLOPT_SSL_VERIFYPEER/VERIFYHOST to 0 disables TLS certificate validation, enabling MITM (CWE-295).
 rule:
   any:
@@ -135,6 +155,8 @@ rule:
 id: cpp-tls-openssl-verify-none
 language: cpp
 severity: error
+metadata:
+  confidence: HIGH
 message: SSL_CTX_set_verify(..., SSL_VERIFY_NONE, ...) disables certificate validation, enabling MITM (CWE-295).
 rule:
   pattern:
@@ -144,6 +166,8 @@ rule:
 id: cpp-command-system-std
 language: cpp
 severity: error
+metadata:
+  confidence: MEDIUM
 message: std::system() runs a string through the shell — a command-injection sink with any non-constant input (CWE-78).
 rule:
   pattern:
@@ -153,6 +177,8 @@ rule:
 id: cpp-insecure-rand-std
 language: cpp
 severity: info
+metadata:
+  confidence: LOW
 message: std::rand() is not cryptographically secure — use <random> with a CSPRNG seed or arc4random for tokens/keys (CWE-338).
 rule:
   pattern:
@@ -163,6 +189,8 @@ rule:
 id: cpp-scanf-unbounded
 language: cpp
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: scanf()/fscanf()/sscanf() with %s and no field width can overflow the destination buffer. Use a width specifier (%63s) or std::getline (CWE-120).
 rule:
   any:
@@ -179,6 +207,8 @@ rule:
 id: cpp-insecure-temp
 language: cpp
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: tmpnam()/tempnam()/mktemp() create predictable temp filenames open to a TOCTOU race or symlink attack. Use mkstemp() (CWE-377).
 rule:
   any:
@@ -195,6 +225,8 @@ rule:
 id: cpp-alloca
 language: cpp
 severity: warning
+metadata:
+  confidence: LOW
 message: alloca() allocates on the stack with no failure check — an attacker-influenced size can blow the stack. Use std::vector or a bounded heap allocation (CWE-770).
 rule:
   pattern:
@@ -204,6 +236,8 @@ rule:
 id: cpp-atoi-no-error
 language: cpp
 severity: info
+metadata:
+  confidence: LOW
 message: atoi()/atol()/atoll() cannot report conversion errors or overflow — out-of-range input yields undefined results. Use std::stoi with exception handling or std::from_chars (CWE-190).
 rule:
   any:
@@ -220,6 +254,8 @@ rule:
 id: cpp-malloc-mul-overflow
 language: cpp
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: malloc()/realloc() with a multiplied size can integer-overflow, allocating less memory than intended and leading to a heap overflow. Use calloc() or check the product (CWE-190).
 rule:
   any:
@@ -233,6 +269,8 @@ rule:
 id: cpp-chmod-world-permission
 language: cpp
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: chmod() with a world-writable/readable mode (0777/0666) exposes the file to any local user. Restrict to the owner (CWE-732).
 rule:
   any:
@@ -246,6 +284,8 @@ rule:
 id: cpp-srand-predictable-seed
 language: cpp
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: Seeding srand() with time()/getpid() makes the PRNG sequence predictable — never use it for security tokens, keys, or nonces. Use std::random_device / a CSPRNG (CWE-338).
 rule:
   any:
@@ -259,6 +299,8 @@ rule:
 id: cpp-strtok-not-reentrant
 language: cpp
 severity: info
+metadata:
+  confidence: LOW
 message: strtok() is not thread-safe and mutates its input buffer in place — concurrent use corrupts state. Use strtok_r() or a std::string_view tokenizer (CWE-330).
 rule:
   pattern:
@@ -268,6 +310,8 @@ rule:
 id: cpp-exec-path-search
 language: cpp
 severity: warning
+metadata:
+  confidence: LOW
 message: execlp()/execvp() search PATH for the binary — an attacker who controls PATH or the working directory can substitute a malicious executable. Use an absolute path with execl()/execv() (CWE-78).
 rule:
   any:
@@ -281,6 +325,8 @@ rule:
 id: cpp-realpath-fixed-buffer
 language: cpp
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: realpath() with a caller-supplied buffer overflows if the resolved path exceeds PATH_MAX. Pass nullptr/NULL so realpath() allocates (CWE-120).
 rule:
   pattern:
@@ -292,6 +338,8 @@ constraints:
 id: cpp-setuid-unchecked
 language: cpp
 severity: info
+metadata:
+  confidence: MEDIUM
 message: The return value of setuid()/setgid() must be checked — if it fails the process keeps elevated privileges, defeating the privilege drop (CWE-252).
 rule:
   any:
@@ -305,6 +353,8 @@ rule:
 id: cpp-insecure-temp-std
 language: cpp
 severity: info
+metadata:
+  confidence: MEDIUM
 message: std::tmpnam() returns a predictable name with a TOCTOU window before the file is opened. Use mkstemp()/std::filesystem with O_EXCL (CWE-377).
 rule:
   pattern:
@@ -314,6 +364,8 @@ rule:
 id: cpp-strtok-std
 language: cpp
 severity: info
+metadata:
+  confidence: LOW
 message: std::strtok() is not thread-safe and mutates its input buffer in place — concurrent use corrupts state. Use a std::string_view tokenizer (CWE-330).
 rule:
   pattern:

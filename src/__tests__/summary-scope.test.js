@@ -115,6 +115,6 @@ describe('terminal + JSON output — same invariant', () => {
     expect(txt).toMatch(/Summary:\s*10 finding\(s\)/);
     expect(txt).toMatch(/8 high/);        // total, matching the listing
     expect(txt).toMatch(/Gate scope:/);   // and the gated view, labelled
-    expect(txt).toMatch(/2 in changed files/);
+    expect(txt).toMatch(/2 from this branch/);
   });
 });

@@ -18,6 +18,10 @@
 
 import { FINDING_TYPES } from './normalize.js';
 
+// A license that was read is a fact (HIGH); `LICENSE-UNKNOWN` means none was detected, which can
+// also be a detection gap, so it is MEDIUM. Mirrors confidenceFor in normalize.js.
+const confidenceForLicense = (ruleId) => (ruleId === 'LICENSE-UNKNOWN' ? 'MEDIUM' : 'HIGH');
+
 export const DEFAULT_LICENSE_POLICY = Object.freeze({
   // Substring tokens matched on the normalized (upper-cased) SPDX id / name.
   deny: ['AGPL', 'GPL', 'SSPL', 'OSL', 'EUPL'], // strong / network copyleft
@@ -96,6 +100,7 @@ export function evaluateLicensePolicy(packages, policy) {
           : decision === 'unknown' ? `Unknown license: ${pkg.name}`
             : `Restricted license: ${pkg.license}`,
       severity: SEVERITY_BY_KIND[kind] || 'MEDIUM',
+      confidence: confidenceForLicense(ruleId),
       file: null,
       line: null,
       column: null,

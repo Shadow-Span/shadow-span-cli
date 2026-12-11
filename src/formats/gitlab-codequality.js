@@ -12,7 +12,9 @@ export function toCodeQuality(findings = []) {
   return findings.map((f) => {
     // Stable fingerprint — prefer the engine identity key; else hash the tuple.
     const fingerprint = f.identityKey
+      // shadowspan-ignore js-weak-hash-sha1: GitLab Code Quality fingerprint (stable finding identity); not a security value
       ? createHash('sha1').update(f.identityKey).digest('hex')
+      // shadowspan-ignore js-weak-hash-sha1: GitLab Code Quality fingerprint (stable finding identity); not a security value
       : createHash('sha1').update(`${f.type}:${f.ruleId}:${f.file || ''}:${f.line || ''}`).digest('hex');
     return {
       description: `${f.ruleName || f.ruleId}${f.description ? ` — ${f.description}` : ''}`.slice(0, 1000),

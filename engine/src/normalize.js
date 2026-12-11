@@ -15,7 +15,11 @@
 // check (290 across AWS/Azure/GCP/+). Static data, no I/O. Hand-verified
 // overrides below (K8s/Docker/Bicep) take precedence. Regenerate via
 // scripts/gen-iac-fixes.mjs.
+import { createHmac } from 'node:crypto';
+import { SAST_RULE_CONFIDENCE } from './sast-rule-confidence.generated.js';
 import { IAC_FIX_GENERATED } from './iac-fixes.generated.js';
+import { codeMatchReason, codeMatchDismissal } from './secret-shape.js';
+import { finalStageImage } from './lib/nonroot-base-images.js';
 
 export const FINDING_TYPES = Object.freeze({
   SAST: 'SAST', // ast-grep (MIT) + our own rule packs — Phase 2, LIVE
@@ -38,6 +42,83 @@ export const FINDING_TYPES = Object.freeze({
   //              never auto-suppressed. Package-scoped identityKey
   //              MALWARE:<osvId>:<ecosystem>:<pkg>.
 });
+
+// ── Confidence ───────────────────────────────────────────────────────────
+//
+// How likely a finding is to be a real problem, separate from how bad it would be (severity).
+// Shown next to severity in the product, carried as SARIF `precision`. It never removes a finding:
+// low-confidence findings are stored, shown and gated exactly like the rest (founder 2026-10-12).
+//
+//   HIGH   — the finding is a fact: a version inside an advisory's range, a configuration that is
+//            set, a provider-format secret, or a SAST match where the matched code is the weakness
+//            by itself (TLS verification off, `alg: none`, a hard-coded key).
+//   MEDIUM — a dangerous sink fed by something built at runtime (concatenation, interpolation,
+//            req.*), or a generic secret pattern. Real if outside input reaches it; the engine does
+//            not trace that.
+//   LOW    — code that is usually used safely and is a weakness only for some purposes (a weak hash
+//            used as an ID, dynamic require, reflection).
+//
+// SAST rules declare theirs in `metadata.confidence` (rules/sast/*.yml; sast-rule-fixtures.test.js
+// fails a rule without one). Everything else is decided here, in one place.
+export const CONFIDENCE_LEVELS = Object.freeze(['HIGH', 'MEDIUM', 'LOW']);
+
+// SAST findings the engine produces itself rather than through an ast-grep rule, with their levels.
+export const AST_GREP_IGNORE_RULE = 'ss-unreviewed-ast-grep-ignore';
+export const ENGINE_SAST_RULE_CONFIDENCE = Object.freeze({ [AST_GREP_IGNORE_RULE]: 'HIGH' });
+
+/** Upper-case a declared confidence; anything outside the three levels is null, never guessed. */
+export function normalizeConfidence(value) {
+  const v = String(value || '').toUpperCase();
+  return CONFIDENCE_LEVELS.includes(v) ? v : null;
+}
+
+// gitleaks' one entropy-based rule in its default pack (v8.30.1 config/gitleaks.toml, line 638);
+// every other default rule matches a provider's documented token format.
+const GENERIC_SECRET_RULES = new Set(['generic-api-key']);
+const ZAP_CONFIDENCE_LEVEL = { confirmed: 'HIGH', high: 'HIGH', medium: 'MEDIUM', low: 'LOW', 'false-positive': 'LOW' };
+
+/** The confidence for a normalized finding. SAST keeps the level its rule declared. */
+export function confidenceFor(f) {
+  switch (f.type) {
+    case FINDING_TYPES.SAST:
+      return normalizeConfidence(f.confidence);
+    case FINDING_TYPES.SECRET:
+      return GENERIC_SECRET_RULES.has(f.ruleId) ? 'MEDIUM' : 'HIGH';
+    case FINDING_TYPES.DAST:
+      // ZAP rates each alert; Nuclei does not, and a template match is a fingerprint, not proof.
+      return f.evidence?.engine === 'zap' ? ZAP_CONFIDENCE_LEVEL[f.evidence?.confidence] || 'MEDIUM' : 'MEDIUM';
+    case FINDING_TYPES.LICENSE:
+      return f.ruleId === 'LICENSE-UNKNOWN' ? 'MEDIUM' : 'HIGH';
+    case FINDING_TYPES.SCA:
+    case FINDING_TYPES.MALWARE:
+    case FINDING_TYPES.SBOM_VULN:
+    case FINDING_TYPES.CONTAINER:
+    case FINDING_TYPES.IAC:
+    case FINDING_TYPES.CICD:
+      return 'HIGH';
+    default:
+      return null;
+  }
+}
+
+/**
+ * Confidence the SERVER assigns to a finding a client uploaded (CLI / GitHub Action ingest). What the
+ * client sent is ignored: a client that marked everything LOW would make real findings look
+ * unimportant. SAST levels come from this server's copy of the rule pack; a rule this server does not
+ * know (an older or newer CLI) gets null — unknown — rather than the client's word.
+ */
+// Rules whose level is decided from the source around the match (weak-hash-context.js), which the
+// server never sees. For these alone the client's level is kept when it is a real level; it can only
+// move a weak-hash finding between the three levels, and the client already sets its severity.
+const CONTEXT_RANKED_SAST = /(weak-hash|weak-crypto-import|hashlib-(md5|sha1|new-weak))/;
+
+export function serverConfidence(f, clientConfidence = null) {
+  if (f?.type === FINDING_TYPES.SAST) {
+    if (CONTEXT_RANKED_SAST.test(String(f.ruleId)) && CONFIDENCE_LEVELS.includes(clientConfidence)) return clientConfidence;
+    return SAST_RULE_CONFIDENCE[f.ruleId] ?? ENGINE_SAST_RULE_CONFIDENCE[f.ruleId] ?? null;
+  }
+  return confidenceFor(f || {});
+}
 
 /** OSV malicious-packages advisories use the MAL- namespace. A vuln is malware if
  *  its id OR any alias starts with MAL-. */
@@ -190,6 +271,7 @@ export function normalizeOsvResults(json, { repoRoot = '' } = {}) {
             ...vulnerableLocations(vuln, { name, ecosystem }),
           },
         };
+        finding.confidence = confidenceFor(finding);
         finding.identityKey = buildIdentityKey(finding);
         findings.push(finding);
       }
@@ -295,13 +377,83 @@ function extractFixedVersion(vuln, { name, ecosystem, version }) {
  * Data minimization: Secret/Match/Author/Email are dropped. Commit sha +
  * date + rule metadata are enough for an analyst to locate and rotate.
  */
-export function normalizeGitleaksResults(json, { repoRoot = '' } = {}) {
+/**
+ * Keyed fingerprint of a leaked secret's VALUE: HMAC-SHA256(fingerprintKey, value), hex. The value
+ * itself never leaves the scan; this lets one "test credential" decision cover the same key wherever
+ * it appears (any file, repo or commit — the finding's identityKey is commit:file:rule:line, so a
+ * moved key is otherwise a brand-new finding). `fingerprintKey` is per-org (deriveOrgKey in
+ * @shadow-span/aegis/tokens), so without the key the fingerprint cannot be used to test a guess.
+ * Returns null without a valid 32-byte hex key or a value — never a weaker unkeyed hash.
+ */
+// The deriveOrgKey purpose label for the fingerprint key. ONE constant, shared by the web app (which
+// hands the key to the CLI) and the server scanner, so both always derive the same key.
+export const SECRET_FINGERPRINT_PURPOSE = 'appsec-secret-fingerprint';
+
+export function secretFingerprint(fingerprintKey, secretValue) {
+  if (typeof fingerprintKey !== 'string' || !/^[0-9a-f]{64}$/i.test(fingerprintKey)) return null;
+  if (typeof secretValue !== 'string') return null;
+  // A redacted or truncated value is not the key: fingerprinting it would make unrelated secrets
+  // collide (every "REDACTED" is the same string). Refuse rather than guess.
+  if (secretValue.length < 8 || /REDACTED|\*{4,}/.test(secretValue)) return null;
+  return createHmac('sha256', Buffer.from(fingerprintKey, 'hex')).update(secretValue, 'utf8').digest('hex');
+}
+
+export const GITLEAKSIGNORE_RULE = 'ss-gitleaksignore-file';
+
+/**
+ * A finding for a repo-root .gitleaksignore that lists entries (null when it lists none).
+ *
+ * `unreadable` — set when the file exists but was deliberately NOT read (a symlink or an oversized
+ * file in an untrusted checkout; lib/repo-file.js). It is still reported: gitleaks may honour it
+ * regardless, so refusing to read it must not also hide that it is there.
+ */
+export function gitleaksIgnoreFileFinding(text, { unreadable = null } = {}) {
+  const entries = unreadable ? [] : String(text || '').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  if (!unreadable && !entries.length) return null;
+  const finding = {
+    type: FINDING_TYPES.SECRET,
+    ruleId: GITLEAKSIGNORE_RULE,
+    ruleName: '.gitleaksignore hides secret findings without a recorded reason',
+    severity: 'HIGH',
+    file: '.gitleaksignore',
+    line: 1,
+    column: 1,
+    description: unreadable
+      ? `This repository has a .gitleaksignore that Shadow Span did not read (${unreadable}). gitleaks may still honour it — no setting turns it off — so secrets it lists would not be reported, and nothing records who decided that or why.`
+      : `This repository's .gitleaksignore tells gitleaks to skip ${entries.length} finding(s). gitleaks always honours it — no setting turns it off — so those secrets are not reported, and nothing records who decided that or why.`,
+    remediation: 'Delete .gitleaksignore. Rotate any real credential it was hiding. For a key that is genuinely a test or example value, mark it as a test credential in Shadow Span, which records who decided, why, and until when.',
+    cveId: null, packageName: null, packageEcosystem: null, packageVersion: null, fixedVersion: null,
+    cwe: 'CWE-798',
+    evidence: { engine: 'shadowspan', rule: GITLEAKSIGNORE_RULE, entries: unreadable ? null : entries.length, ...(unreadable ? { unreadable } : {}) },
+  };
+  finding.confidence = 'HIGH';
+  finding.identityKey = buildIdentityKey(finding);
+  return finding;
+}
+
+// `onDismissed({identityKey, ruleId, reason, dismissedReason})` is told about each match that is source
+// code rather than a secret (secret-shape.js). It is not a finding; the caller closes any row an
+// earlier scan made for it (upsertAppSecFindings `dismissed`), so customers never clear these by hand.
+export function normalizeGitleaksResults(json, { repoRoot = '', fingerprintKey = null, onDismissed = null } = {}) {
   const leaks = Array.isArray(json) ? json : [];
   const findings = [];
   for (const leak of leaks) {
     if (!leak || !leak.RuleID) continue;
     const file = relativizePath(leak.File || '', repoRoot) || null;
     const commit = leak.Commit || '';
+    // CodeMatch = the engine's verdict made with the file's text (engines/gitleaks.js); otherwise judge the
+    // match alone, which never dismisses what needs the file to decide.
+    const why = 'CodeMatch' in leak ? leak.CodeMatch : codeMatchReason({ ...leak, File: file || '' });
+    if (why) {
+      const identityKey = buildIdentityKey({
+        type: FINDING_TYPES.SECRET, ruleId: leak.RuleID, fingerprint: leak.Fingerprint || null, file,
+        line: Number.isFinite(leak.StartLine) ? leak.StartLine : null,
+      });
+      if (typeof onDismissed === 'function') {
+        onDismissed({ identityKey, ruleId: leak.RuleID, reason: why.reason, dismissedReason: codeMatchDismissal(why) });
+      }
+      continue;
+    }
     const finding = {
       type: FINDING_TYPES.SECRET,
       ruleId: leak.RuleID,
@@ -310,6 +462,10 @@ export function normalizeGitleaksResults(json, { repoRoot = '' } = {}) {
       file,
       line: Number.isFinite(leak.StartLine) ? leak.StartLine : null,
       column: Number.isFinite(leak.StartColumn) ? leak.StartColumn : null,
+      // The commit gitleaks found it in (full history scan) — `line` is that commit's line number, not
+      // necessarily today's. The CLI's PR gate needs it to tell a secret this branch introduced from one
+      // committed on the base long ago (packages db/ingest whitelist fields, so it is never stored).
+      commit: commit || null,
       description: clip(
         `${leak.Description || leak.RuleID} detected in ${file || 'repository'}` +
           (commit ? ` (commit ${commit.slice(0, 8)})` : '')
@@ -325,6 +481,7 @@ export function normalizeGitleaksResults(json, { repoRoot = '' } = {}) {
       fixedVersion: null,
       cwe: 'CWE-798', // Use of Hard-coded Credentials
       fingerprint: leak.Fingerprint || null,
+      secretFingerprint: secretFingerprint(fingerprintKey, leak.Secret),
       evidence: {
         engine: 'gitleaks',
         rule: leak.RuleID,
@@ -335,6 +492,7 @@ export function normalizeGitleaksResults(json, { repoRoot = '' } = {}) {
         // Secret / Match / Author / Email intentionally omitted.
       },
     };
+    finding.confidence = confidenceFor(finding);
     finding.identityKey = buildIdentityKey(finding);
     delete finding.fingerprint; // consumed by buildIdentityKey; not a DB column
     findings.push(finding);
@@ -352,6 +510,8 @@ export function normalizeGitleaksResults(json, { repoRoot = '' } = {}) {
 // `error` rule tops out at HIGH, never CRITICAL (that's reserved for confirmed
 // exploitability, a v2 taint concern).
 const SEVERITY_BY_ASTGREP = { error: 'HIGH', warning: 'MEDIUM', info: 'LOW', hint: 'LOW' };
+// https://ast-grep.github.io/reference/cli/scan.html — built-in rules about suppression comments.
+const AST_GREP_BUILTIN_DIAGNOSTICS = new Set(['unused-suppression', 'no-suppress-all']);
 
 // Remediation is keyed by CWE (parsed from the rule message) rather than per
 // rule id — the 120+ rules across 9 languages collapse to ~15 vulnerability
@@ -661,6 +821,10 @@ export function normalizeAstGrepResults(json, { repoRoot = '' } = {}) {
   const findings = [];
   for (const m of matches) {
     if (!m || !m.ruleId) continue;
+    // ast-grep's own lint about suppression comments. Our engine reports every ast-grep-ignore comment
+    // itself, with what it hides and how to replace it (inline-ignore.js); passing these through too
+    // would report the same comment twice, under a rule id with no confidence or remediation.
+    if (AST_GREP_BUILTIN_DIAGNOSTICS.has(m.ruleId)) continue;
     const ruleId = m.ruleId;
     const message = m.message || ruleId;
     const cwe = (message.match(/CWE-\d+/) || [])[0] || null;
@@ -674,6 +838,7 @@ export function normalizeAstGrepResults(json, { repoRoot = '' } = {}) {
       ruleId,
       ruleName: clip(message, 300),
       severity: SEVERITY_BY_ASTGREP[m.severity] || 'UNKNOWN',
+      confidence: normalizeConfidence(m.metadata?.confidence),
       file: relativizePath(m.file || '', repoRoot) || null,
       line,
       column: Number.isInteger(startCol) ? startCol + 1 : null,
@@ -701,6 +866,7 @@ export function normalizeAstGrepResults(json, { repoRoot = '' } = {}) {
         fix: suggestSastFix(cwe, m.text, langFromFile(m.file)),
       },
     };
+    finding.confidence = confidenceFor(finding);
     finding.identityKey = buildIdentityKey(finding);
     findings.push(finding);
   }
@@ -864,6 +1030,7 @@ export function normalizeTrivyConfigResults(json, { repoRoot = '' } = {}) {
           })()),
         },
       };
+      finding.confidence = confidenceFor(finding);
       finding.identityKey = buildIdentityKey(finding);
       findings.push(finding);
     }
@@ -908,10 +1075,67 @@ export function parseDockerfileFromImages(text) {
   return out.filter((e) => (seen.has(e.image) ? false : seen.add(e.image)));
 }
 
+// The external base image the FINAL stage — the one that ships — is built on, and the FROM line
+// that names it. Returns `{ image, line }`, or null when there is nothing pullable to attribute.
+//
+// WHY ONLY THE FINAL STAGE. A builder stage's OS packages never reach the runtime image: a
+// `COPY --from=builder /opt/zap /opt/zap` copies files, not the builder's dpkg/apk database. The
+// engine used to scan EVERY external FROM, so `debian:bookworm-slim AS zap-builder`
+// (services/appsec/Dockerfile.dast.active) and `zaproxy/zap-bare AS zaptrim`
+// (actions/appsec-dast/Dockerfile) reported 279 CVEs in packages no shipped image contains.
+// Which FROM is final is decided by finalStageImage (the same kernel the DS-0002 check uses), so
+// the two can never disagree about which stage runs.
+//
+// The final FROM may name an earlier stage (`FROM base`), so the reference is followed back
+// through the stage table to the external image that stage chain starts from. Only stages
+// declared BEFORE the referencing FROM count, as in Docker: a later `AS b` does not make an
+// earlier `FROM b` a stage reference.
+//
+// Known limit, stated rather than guessed around: files COPY'd from a builder or an external
+// image (`COPY --from=<image> …`) do ship, but a base-tag scan cannot see them, nor in-Dockerfile
+// upgrades/removals. The built-image scan (Cloud Security registry scan, or `trivy image` after
+// `docker build`) is authoritative for what actually ships.
+export function parseDockerfileRuntimeImage(text) {
+  const ref = finalStageImage(text);
+  if (!ref) return null;
+  // Same FROM grammar as finalStageImage, so "the last FROM" means the same line in both.
+  const froms = [];
+  const lines = String(text || '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?/i);
+    if (m) froms.push({ image: m[1], alias: m[2] ? m[2].toLowerCase() : null, line: i + 1 });
+  }
+  if (!froms.length) return null;
+  let idx = froms.length - 1;
+  let { image, line } = froms[idx];
+  // Follow stage references back to an external image. Each hop moves strictly earlier, so this
+  // terminates without a hop cap.
+  for (;;) {
+    const lower = image.toLowerCase();
+    let prior = -1;
+    for (let j = idx - 1; j >= 0; j--) if (froms[j].alias === lower) { prior = j; break; }
+    if (prior === -1) break;
+    idx = prior;
+    ({ image, line } = froms[idx]);
+  }
+  // The same rejections parseDockerfileFromImages applies (and for the same reasons — see there).
+  if (image.toLowerCase() === 'scratch') return null;
+  if (/\$\{?\w+/.test(image)) return null;
+  if (image.startsWith('-')) return null;
+  return { image, line };
+}
+
 // Normalize one `trivy image --format json` report for a SINGLE base image into
 // CONTAINER findings. `dockerfile` + `line` locate the FROM in the repo so the
-// UI can deep-link; `image` is the scanned base image ref.
-export function normalizeTrivyImageResults(json, { image, dockerfile = null, line = null } = {}) {
+// UI can deep-link; `image` is the scanned base image ref. `locations` is every
+// `{ file, line }` whose final stage ships on this image: the identityKey is
+// image+package (one finding per CVE per image, however many Dockerfiles use
+// it), so the other Dockerfiles are credited in evidence.dockerfiles rather than
+// dropped.
+export function normalizeTrivyImageResults(json, { image, dockerfile = null, line = null, locations = null } = {}) {
+  const dockerfiles = Array.isArray(locations) && locations.length
+    ? locations.map((l) => ({ file: l.file, line: l.line ?? null }))
+    : dockerfile ? [{ file: dockerfile, line }] : [];
   const results = json?.Results || [];
   const findings = [];
   for (const r of results) {
@@ -939,11 +1163,13 @@ export function normalizeTrivyImageResults(json, { image, dockerfile = null, lin
         evidence: {
           engine: 'trivy-image',
           image,
+          dockerfiles,
           target: r.Target || null,
           class: r.Class || null,
           primaryUrl: v.PrimaryURL || null,
         },
       };
+      finding.confidence = confidenceFor(finding);
       finding.identityKey = buildIdentityKey(finding);
       findings.push(finding);
     }
@@ -1055,6 +1281,7 @@ export function normalizeNucleiResults(records, { target } = {}) {
         extracted,
       },
     };
+    finding.confidence = confidenceFor(finding);
     finding.identityKey = buildIdentityKey(finding);
     delete finding.matchedUrl; // consumed by buildIdentityKey; not a DB column
     delete finding.matcherName;
@@ -1150,6 +1377,7 @@ export function normalizeZapResults(report, { target } = {}) {
           reference: stripHtml(a.reference).split(' ').filter((u) => /^https?:\/\//.test(u)).slice(0, 5),
         },
       };
+      finding.confidence = confidenceFor(finding);
       finding.identityKey = buildIdentityKey(finding);
       delete finding.matchedUrl;
       delete finding.matcherName;
@@ -1214,6 +1442,60 @@ function cycloneDxEcosystem(component) {
 }
 
 /**
+ * The package's CANONICAL name, taken from the purl rather than CycloneDX's `name` field.
+ *
+ * WHY NOT `component.name`. CycloneDX splits a package into `group` + `name`, and Trivy fills them
+ * that way — so a scoped npm package arrives as group `@aws-sdk`, name `client-bedrock`, and taking
+ * `name` alone silently drops the half that makes it identifiable. Measured on prod 2026-09-10:
+ * ZERO of 1,450 npm rows retained a scope. `@anthropic-ai/sdk` was stored as `sdk`.
+ *
+ * That is not cosmetic. Three consumers key off this string:
+ *   - the AI-BOM matches (ecosystem, name) EXACTLY against the AI SDK catalogue, so 18 of its 25
+ *     npm entries — every scoped one — could never match. Our own repos depend on
+ *     `@anthropic-ai/sdk` and `@aws-sdk/client-bedrock` and neither appeared in our AI-BOM.
+ *   - AVR resolves fixes by package name, and `npm install sdk@x` is a different package.
+ *   - the SBOM export hands customers a document naming packages that do not exist.
+ *
+ * The purl already solves this: `pkg:type/namespace/name@version`, with the namespace
+ * percent-encoded per spec (https://github.com/package-url/purl-spec), so `@` only ever appears as
+ * the version separator and the split is unambiguous. Joining convention is per ecosystem —
+ * `@scope/name` for npm, `groupId:artifactId` for maven — which is how each registry, and each
+ * package manager command, actually names the thing.
+ *
+ * golang, gem and pypi were already correct: Trivy emits their full name with no group, and this
+ * returns the same string for them.
+ *
+ * @param {string|undefined} purl
+ * @param {string} fallbackName  component.name — used when there is no parseable purl
+ * @returns {string}
+ */
+export function canonicalPackageName(purl, fallbackName) {
+  if (typeof purl !== 'string' || !purl.startsWith('pkg:')) return fallbackName;
+  // Strip qualifiers (?a=b) and subpath (#x) before touching the version.
+  let body = purl.slice(4).split('?')[0].split('#')[0];
+  const type = body.slice(0, body.indexOf('/')).toLowerCase();
+  body = body.slice(body.indexOf('/') + 1);
+  // Version is after the LAST '@' — the spec parses right-to-left, "splitting the remainder once
+  // from right on '@'", and an '@' inside any component must be percent-encoded
+  // (https://github.com/package-url/purl-spec/blob/main/docs/how-to-parse.md). So this cannot eat a scope.
+  const at = body.lastIndexOf('@');
+  if (at > 0) body = body.slice(0, at);
+  const dec = (seg) => { try { return decodeURIComponent(seg); } catch { return seg; } };
+  const segments = body.split('/');
+  // Pop the name BEFORE discarding empties: a trailing slash means the purl has a namespace and no
+  // name, and returning the bare namespace would present "@aws-sdk" as though it were a package.
+  const nameRaw = segments.pop();
+  if (!nameRaw) return fallbackName;
+  const name = dec(nameRaw);
+  const ns = segments.filter(Boolean).map(dec);
+  if (ns.length === 0) return name;
+  const namespace = ns.join('/');
+  // Maven names a coordinate groupId:artifactId; everything else that has a namespace (npm scopes,
+  // golang module paths, composer vendors) joins with a slash.
+  return type === 'maven' ? `${namespace}:${name}` : `${namespace}/${name}`;
+}
+
+/**
  * Parse a CycloneDX document into SBOM package rows.
  * @param {object} json  parsed CycloneDX JSON (Trivy `fs --format cyclonedx`)
  * @returns {Array<{purl:string,name:string,version:string|null,ecosystem:string|null,license:string|null}>}
@@ -1234,7 +1516,7 @@ export function parseCycloneDxComponents(json) {
     seen.add(purl);
     out.push({
       purl: clip(purl, 1000),
-      name: clip(c.name, 500),
+      name: clip(canonicalPackageName(c.purl, c.name), 500),
       version: c.version ? clip(String(c.version), 200) : null,
       ecosystem: cycloneDxEcosystem(c),
       license: cycloneDxLicense(c),

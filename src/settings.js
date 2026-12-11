@@ -76,10 +76,21 @@ export async function fetchAppSecSettings({ apiUrl, apiKey, repo, timeoutMs = 10
     return {
       secretAllowlist: Array.isArray(j.secretAllowlist) ? j.secretAllowlist : [],
       pathExclusions: Array.isArray(j.pathExclusions) ? j.pathExclusions : [],
+      // This org's key for secret fingerprints (hex). Lets a platform "test credential" decision match
+      // the same key in this scan. Absent on older platforms → no fingerprints, nothing else changes.
+      secretFingerprintKey: typeof j.secretFingerprintKey === 'string' && /^[0-9a-f]{64}$/i.test(j.secretFingerprintKey) ? j.secretFingerprintKey : null,
       // Older platforms simply omit the field — an old server plus a new CLI
       // means no platform suppressions, never a crash.
       suppressionRules: Array.isArray(j.suppressionRules)
         ? j.suppressionRules.map(normalizeRule).filter(Boolean)
+        : [],
+      // In-code ignores an admin rejected on the platform (identityKey + the rejected reason). The
+      // CLI counts those findings in the gate even though the comment is still there.
+      rejectedInlineIgnores: Array.isArray(j.rejectedInlineIgnores)
+        ? j.rejectedInlineIgnores
+          .filter((r) => r && typeof r.identityKey === 'string' && typeof r.reason === 'string')
+          .slice(0, 1000)
+          .map((r) => ({ identityKey: r.identityKey, reason: r.reason }))
         : [],
     };
   } catch {

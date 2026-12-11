@@ -23,6 +23,9 @@ import { scannerEnv } from '../lib/scanner-env.js';
 import { normalizeAstGrepResults } from '../normalize.js';
 import { attachCodeContext } from '../code-context.js';
 import { attachBlame } from '../git-blame.js';
+import { applyInlineIgnores, findAstGrepIgnoreComments } from '../inline-ignore.js';
+import { rankWeakHashFindings } from '../weak-hash-context.js';
+import { readFile } from 'node:fs/promises';
 
 const execFileAsync = promisify(execFile);
 
@@ -46,7 +49,9 @@ const ASTGREP_BIN = process.env.APPSEC_ASTGREP_BIN || 'ast-grep';
  * @returns {Promise<Array>} normalized AppSecFinding-shaped rows (type=SAST)
  */
 export async function scanSast(repoPath) {
-  const args = ['scan', '--config', RULES_CONFIG, '--json=compact', repoPath];
+  // --include-metadata carries each rule's declared confidence into the JSON (ast-grep docs:
+  // https://ast-grep.github.io/reference/cli/scan.html#include-metadata).
+  const args = ['scan', '--config', RULES_CONFIG, '--json=compact', '--include-metadata', repoPath];
   let stdout = '';
   try {
     ({ stdout } = await execFileAsync(ASTGREP_BIN, args, {
@@ -65,9 +70,26 @@ export async function scanSast(repoPath) {
 
   const json = stdout.trim() ? JSON.parse(stdout) : [];
   const findings = normalizeAstGrepResults(json, { repoRoot: repoPath });
+  // ast-grep silently drops whatever an `ast-grep-ignore` comment covers; report each such comment
+  // so nothing is hidden without a record (inline-ignore.js explains why this is not a rule).
+  findings.push(...(await findAstGrepIgnoreComments(repoPath)));
   // Enrich with the ±3-line code window + the introducing commit (git blame).
   await attachCodeContext(findings, repoPath);
   await attachBlame(findings, repoPath);
+  // Weak-hash findings: rank by what the surrounding code says (weak-hash-context.js). Never drops one.
+  const fileCache = new Map();
+  const root = path.resolve(repoPath);
+  await rankWeakHashFindings(findings, async (rel) => {
+    if (!fileCache.has(rel)) {
+      const abs = path.resolve(root, rel);
+      let lines = null;
+      if (abs.startsWith(root + path.sep)) { try { lines = (await readFile(abs, 'utf8')).split('\n'); } catch { /* unreadable */ } }
+      fileCache.set(rel, lines);
+    }
+    return fileCache.get(rel);
+  });
+  // `shadowspan-ignore <rule>: <reason>` comments: kept, marked, out of the gate (inline-ignore.js).
+  await applyInlineIgnores(findings, repoPath);
   return findings;
 }
 

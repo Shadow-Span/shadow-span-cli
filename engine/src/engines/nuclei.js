@@ -28,7 +28,8 @@ const execFileAsync = promisify(execFile);
 const NUCLEI_TIMEOUT_MS = parseInt(process.env.APPSEC_NUCLEI_TIMEOUT_MS || `${15 * 60 * 1000}`, 10);
 
 // Phase 1 safety: never run these template classes (attack / destructive).
-const SAFE_EXCLUDE_TAGS = (process.env.APPSEC_NUCLEI_EXCLUDE_TAGS || 'dos,fuzz,intrusive,brute-force')
+// Upstream spells it `bruteforce` (nuclei-templates .nuclei-ignore); `brute-force` matched nothing.
+const SAFE_EXCLUDE_TAGS = (process.env.APPSEC_NUCLEI_EXCLUDE_TAGS || 'dos,fuzz,intrusive,bruteforce')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
@@ -63,6 +64,9 @@ const TEMPLATE_BASE = process.env.APPSEC_NUCLEI_TEMPLATE_BASE || '';
  * @param {number}   [opts.rateLimitRps]
  * @param {number}   [opts.concurrency]
  * @param {number}   [opts.requestTimeoutSec]
+ * @param {object}   [opts.headers]     sent on every request (`-H`). The server passes
+ *                                      SCANNER_HEADERS so /scanning's identity promise holds;
+ *                                      this kernel stays dependency-free for the customer CLI.
  * @returns {Promise<Array>} normalized AppSecFinding-shaped rows (type=DAST)
  */
 export async function scanDast(targetUrl, opts = {}) {
@@ -98,6 +102,7 @@ export async function scanDast(targetUrl, opts = {}) {
     );
     for (const t of resolved) args.push('-t', t);
     if (opts.severities) args.push('-severity', opts.severities);
+    for (const [k, v] of Object.entries(opts.headers || {})) args.push('-H', `${headerName(k)}: ${headerValue(v)}`);
 
     let execError = null;
     try {
@@ -140,4 +145,15 @@ export async function scanDast(targetUrl, opts = {}) {
 
 function truncate(s, max = 500) {
   return String(s || '').slice(0, max);
+}
+
+// Header name/value guards: execFile passes argv verbatim (no shell), but a CR/LF in a value would
+// still split one header into two on the wire.
+export function headerName(k) {
+  if (!/^[A-Za-z0-9-]+$/.test(String(k))) throw new Error(`invalid header name: ${k}`);
+  return String(k);
+}
+export function headerValue(v) {
+  if (/[\r\n]/.test(String(v))) throw new Error('header value contains CR/LF');
+  return String(v);
 }

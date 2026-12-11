@@ -88,6 +88,20 @@ export async function changedFiles(repoPath, baseRef) {
 }
 
 /**
+ * The commits this branch adds on top of `baseRef` (`git rev-list base..HEAD`), as full SHAs — or null
+ * when that cannot be determined (bad ref, shallow clone), which callers must treat as UNKNOWN.
+ * @returns {Promise<Set<string>|null>}
+ */
+export async function branchCommits(repoPath, baseRef) {
+  if (!baseRef) return null;
+  const resolved = await git(repoPath, ['rev-parse', '--verify', `${baseRef}^{commit}`]);
+  if (!resolved) return null;
+  const out = await git(repoPath, ['rev-list', `${baseRef}..HEAD`]);
+  if (out === null || out === undefined) return null;
+  return new Set(out.split('\n').map((l) => l.trim()).filter(Boolean));
+}
+
+/**
  * Collect repo + commit context for a checkout. CI env vars override local git
  * (GitHub Actions sets GITHUB_REPOSITORY / GITHUB_SHA / GITHUB_REF).
  */

@@ -11,7 +11,11 @@
 // buildSuppressionWhere() predicate exclude type=MALWARE unconditionally.
 
 export const SUPPRESSION_SCOPES = ['ORG', 'REPO'];
-export const SUPPRESSION_MATCH_TYPES = ['RULE_ID', 'PATH_GLOB', 'PACKAGE', 'ECOSYSTEM', 'CWE', 'FINDING_TYPE'];
+// SECRET_FINGERPRINT = "this exact key is a known test credential" (PLAN-appsec-precision Phase 2b, D5):
+// value is the keyed fingerprint of the secret's value (normalize.js#secretFingerprint), so one
+// decision covers that key in every file, repo and commit. Created only through the finding's
+// "Mark as test credential" action (who, why, until when), never typed by hand.
+export const SUPPRESSION_MATCH_TYPES = ['RULE_ID', 'PATH_GLOB', 'PACKAGE', 'ECOSYSTEM', 'CWE', 'FINDING_TYPE', 'SECRET_FINGERPRINT'];
 
 /** A rule is active if it has no expiry or the expiry is in the future. */
 export function isRuleActive(rule, now = new Date()) {
@@ -136,6 +140,12 @@ export function findingMatchesRule(finding, rule, now = new Date()) {
   if (!isRuleActive(rule, now)) return false;
   if (rule.scope === 'REPO' && finding.repositoryId !== rule.repositoryId) return false;
 
+  // OPTIONAL PATH QUALIFIER. `path` narrows a rule to one location; it can never widen one,
+  // because it is only ever an ADDITIONAL condition on a match that already succeeded. That is
+  // what makes it safe in the committed file, where bare breadth is rejected: "this rule, in this
+  // file" is strictly smaller than the plain "this rule" the file already allows.
+  if (rule.path && !pathMatchesGlob(finding.file, rule.path)) return false;
+
   const v = rule.value;
   switch (rule.matchType) {
     case 'RULE_ID':      return finding.ruleId === v;
@@ -144,6 +154,8 @@ export function findingMatchesRule(finding, rule, now = new Date()) {
     case 'CWE':          return finding.cwe === v;
     case 'FINDING_TYPE': return finding.type === v;
     case 'PATH_GLOB':    return pathMatchesGlob(finding.file, v);
+    case 'SECRET_FINGERPRINT':
+      return finding.type === 'SECRET' && typeof v === 'string' && v.length === 64 && finding.secretFingerprint === v;
     default:             return false;
   }
 }
@@ -165,6 +177,8 @@ function ruleToFieldPredicate(rule) {
     case 'ECOSYSTEM':    return { packageEcosystem: { equals: v, mode: 'insensitive' } };
     case 'CWE':          return { cwe: v };
     case 'FINDING_TYPE': return { type: v };
+    case 'SECRET_FINGERPRINT':
+      return typeof v === 'string' && v.length === 64 ? { type: 'SECRET', secretFingerprint: v } : null;
     case 'PATH_GLOB': {
       const g = String(v || '');
       // Map the common shapes to SQL; anything else falls back to app-side.

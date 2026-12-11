@@ -9,6 +9,8 @@
 id: py-eval-call
 language: python
 severity: error
+metadata:
+  confidence: MEDIUM
 message: eval() runs arbitrary code — code-injection sink with any non-constant input (CWE-95).
 rule:
   pattern: eval($ARG)
@@ -23,6 +25,8 @@ constraints:
 id: py-exec-call
 language: python
 severity: error
+metadata:
+  confidence: MEDIUM
 message: exec() runs arbitrary code — code-injection sink with any non-constant input (CWE-95).
 rule:
   pattern: exec($ARG)
@@ -39,6 +43,8 @@ constraints:
 id: py-flask-render-template-string
 language: python
 severity: error
+metadata:
+  confidence: MEDIUM
 message: render_template_string with non-constant input is a server-side template injection (SSTI) → RCE sink (CWE-94).
 rule:
   any:
@@ -50,6 +56,8 @@ rule:
 id: py-os-system
 language: python
 severity: error
+metadata:
+  confidence: MEDIUM
 message: os.system runs a string through the shell — a command-injection sink with any non-constant input (CWE-78).
 rule:
   pattern: os.system($X)
@@ -57,6 +65,8 @@ rule:
 id: py-os-popen
 language: python
 severity: error
+metadata:
+  confidence: MEDIUM
 message: os.popen runs a string through the shell — a command-injection sink with any non-constant input (CWE-78).
 rule:
   pattern: os.popen($X)
@@ -64,6 +74,8 @@ rule:
 id: py-subprocess-shell-true
 language: python
 severity: error
+metadata:
+  confidence: MEDIUM
 message: subprocess with shell=True runs the command through a shell — a command-injection sink when any part is non-constant (CWE-78).
 rule:
   pattern:
@@ -75,6 +87,8 @@ rule:
 id: py-pickle-loads
 language: python
 severity: error
+metadata:
+  confidence: MEDIUM
 message: pickle/cPickle loads on untrusted data executes arbitrary code during deserialization (CWE-502).
 rule:
   any:
@@ -85,6 +99,8 @@ rule:
 id: py-yaml-load-unsafe
 language: python
 severity: error
+metadata:
+  confidence: MEDIUM
 message: yaml.load without SafeLoader can instantiate arbitrary objects — use yaml.safe_load (CWE-502).
 rule:
   pattern: yaml.load($ARG)
@@ -92,6 +108,8 @@ rule:
 id: py-marshal-loads
 language: python
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: marshal.loads on untrusted data can crash the interpreter or execute crafted code objects (CWE-502).
 rule:
   any:
@@ -103,6 +121,8 @@ rule:
 id: py-sql-execute-percent
 language: python
 severity: error
+metadata:
+  confidence: MEDIUM
 message: SQL built with %-formatting interpolates values into the query — use parameterized execute(sql, params) (CWE-89).
 rule:
   any:
@@ -112,6 +132,8 @@ rule:
 id: py-sql-execute-concat
 language: python
 severity: error
+metadata:
+  confidence: MEDIUM
 message: SQL built by string concatenation interpolates values into the query — use parameterized execute(sql, params) (CWE-89).
 rule:
   any:
@@ -121,6 +143,8 @@ rule:
 id: py-sql-execute-format
 language: python
 severity: error
+metadata:
+  confidence: MEDIUM
 message: SQL built with str.format() interpolates values into the query — use parameterized execute(sql, params) (CWE-89).
 rule:
   pattern: $CUR.execute($Q.format($$$ARGS))
@@ -130,6 +154,8 @@ rule:
 id: py-lxml-resolve-entities
 language: python
 severity: error
+metadata:
+  confidence: HIGH
 message: lxml XMLParser(resolve_entities=True) enables external entity expansion — an XXE sink. Use defusedxml or resolve_entities=False (CWE-611).
 rule:
   pattern:
@@ -141,22 +167,50 @@ rule:
 id: py-hashlib-md5
 language: python
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: MD5 is cryptographically broken — use hashlib.sha256+ for security contexts (CWE-327).
+# hashlib.md5(...) and the bare md5(...) after `from hashlib import md5` (2026-10-12: the
+# bare form was missed). The import condition keeps a project's own md5() function out.
 rule:
-  pattern: hashlib.md5($$$A)
+  any:
+    - pattern: hashlib.md5($$$A)
+    - kind: call
+      has: { field: function, regex: "^md5$" }
+      inside:
+        kind: module
+        stopBy: end
+        has:
+          kind: import_from_statement
+          stopBy: end # also inside try:/if blocks (suds imports md5 inside a try for FIPS fallback)
+          regex: "^from\\s+hashlib\\s+import\\b[^\\n]*\\bmd5\\b"
 ---
 id: py-hashlib-sha1
 language: python
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: SHA-1 is cryptographically broken — use hashlib.sha256+ for security contexts (CWE-327).
+# hashlib.sha1(...) and the bare sha1(...) after `from hashlib import sha1` (2026-10-12: the
+# bare form was missed). The import condition keeps a project's own sha1() function out.
 rule:
-  pattern: hashlib.sha1($$$A)
-
-# ── Disabled TLS verification (CWE-295) ─────────────────────────────────────
+  any:
+    - pattern: hashlib.sha1($$$A)
+    - kind: call
+      has: { field: function, regex: "^sha1$" }
+      inside:
+        kind: module
+        stopBy: end
+        has:
+          kind: import_from_statement
+          stopBy: end # also inside try:/if blocks (suds imports md5 inside a try for FIPS fallback)
+          regex: "^from\\s+hashlib\\s+import\\b[^\\n]*\\bsha1\\b"
 ---
 id: py-requests-verify-false
 language: python
 severity: warning
+metadata:
+  confidence: HIGH
 message: verify=False disables TLS certificate validation, enabling MITM (CWE-295).
 rule:
   pattern:
@@ -166,6 +220,8 @@ rule:
 id: py-ssl-unverified-context
 language: python
 severity: error
+metadata:
+  confidence: HIGH
 message: ssl._create_unverified_context() disables certificate validation, enabling MITM (CWE-295).
 rule:
   pattern: ssl._create_unverified_context($$$A)
@@ -175,6 +231,8 @@ rule:
 id: py-mark-safe
 language: python
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: mark_safe() on non-constant data disables auto-escaping — a stored/reflected XSS sink (CWE-79).
 rule:
   any:
@@ -186,6 +244,8 @@ rule:
 id: py-tempfile-mktemp
 language: python
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: tempfile.mktemp is race-condition-prone (TOCTOU) — use tempfile.mkstemp/NamedTemporaryFile (CWE-377).
 rule:
   pattern: tempfile.mktemp($$$A)
@@ -195,6 +255,8 @@ rule:
 id: py-ssrf-url-concat
 language: python
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: HTTP request to a URL built by string concatenation may be attacker-controlled (SSRF) — validate the host against an allowlist (CWE-918).
 rule:
   any:
@@ -210,6 +272,8 @@ rule:
 id: py-path-traversal-concat
 language: python
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: File path built by string concatenation may escape the intended directory (path traversal) — confine under a base directory with realpath validation (CWE-22).
 rule:
   any:
@@ -221,6 +285,8 @@ rule:
 id: py-archive-extractall
 language: python
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: extractall() on a tar/zip archive can write outside the destination via crafted member paths (zip-slip / path traversal). Validate each member is under the target dir, or pass filter='data' on Python 3.12+ (CWE-22).
 rule:
   pattern: $ARCHIVE.extractall($$$ARGS)
@@ -230,6 +296,8 @@ rule:
 id: py-django-debug-true
 language: python
 severity: error
+metadata:
+  confidence: HIGH
 message: DEBUG = True in a Django settings module leaks stack traces, settings, and SQL to end users in production (CWE-489).
 rule:
   pattern: DEBUG = True
@@ -237,6 +305,8 @@ rule:
 id: py-django-allowed-hosts-wildcard
 language: python
 severity: warning
+metadata:
+  confidence: HIGH
 message: ALLOWED_HOSTS = ["*"] disables Django's Host-header validation, enabling host-header poisoning / cache attacks (CWE-183).
 rule:
   pattern: ALLOWED_HOSTS = ["*"]
@@ -244,6 +314,8 @@ rule:
 id: py-django-secret-key-hardcoded
 language: python
 severity: error
+metadata:
+  confidence: HIGH
 message: SECRET_KEY assigned a string literal is committed to source control — anyone with repo access can forge sessions/CSRF tokens. Load it from the environment or a secret store (CWE-798).
 rule:
   pattern: SECRET_KEY = $V
@@ -253,6 +325,8 @@ constraints:
 id: py-flask-secret-key-hardcoded
 language: python
 severity: error
+metadata:
+  confidence: HIGH
 message: Flask secret_key assigned a string literal lets anyone with repo access forge signed sessions. Load it from the environment or a secret store (CWE-798).
 rule:
   any:
@@ -264,6 +338,8 @@ constraints:
 id: py-django-csrf-exempt
 language: python
 severity: error
+metadata:
+  confidence: MEDIUM
 message: "@csrf_exempt removes CSRF protection from a view — state-changing endpoints become forgeable. Remove it or scope protection explicitly (CWE-352)."
 rule:
   pattern: "@csrf_exempt"
@@ -271,6 +347,8 @@ rule:
 id: py-django-session-cookie-insecure
 language: python
 severity: warning
+metadata:
+  confidence: HIGH
 message: Disabling a secure cookie flag lets the session/CSRF cookie travel over plaintext or be read by JavaScript (CWE-614).
 rule:
   any:
@@ -281,6 +359,8 @@ rule:
 id: py-flask-debug-true
 language: python
 severity: error
+metadata:
+  confidence: HIGH
 message: Running a web app with debug=True exposes the Werkzeug interactive debugger (arbitrary code execution via the console PIN) and must never reach production (CWE-489).
 rule:
   pattern:
@@ -292,6 +372,8 @@ rule:
 id: py-jwt-verify-disabled
 language: python
 severity: error
+metadata:
+  confidence: HIGH
 message: jwt.decode with verify_signature disabled accepts any token — authentication is bypassed. Verify the signature with the correct key and algorithms (CWE-347).
 rule:
   pattern:
@@ -301,6 +383,8 @@ rule:
 id: py-jwt-alg-none
 language: python
 severity: error
+metadata:
+  confidence: HIGH
 message: Allowing the "none" JWT algorithm accepts unsigned tokens — any attacker can mint a valid-looking JWT. Pin a strong algorithm allowlist (CWE-347).
 rule:
   pattern:
@@ -312,6 +396,8 @@ rule:
 id: py-paramiko-autoadd-policy
 language: python
 severity: error
+metadata:
+  confidence: HIGH
 message: AutoAddPolicy/WarningPolicy auto-accepts unknown SSH host keys, enabling man-in-the-middle on the connection. Use RejectPolicy with a known_hosts file (CWE-295).
 rule:
   any:
@@ -324,6 +410,8 @@ rule:
 id: py-os-chmod-world-writable
 language: python
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: chmod with a world-writable/-readable mode (0o777 / 0o666) exposes the file to every local user. Grant the least privilege required (CWE-732).
 rule:
   any:
@@ -335,6 +423,8 @@ rule:
 id: py-bind-all-interfaces
 language: python
 severity: warning
+metadata:
+  confidence: LOW
 message: Binding a service to 0.0.0.0 exposes it on every network interface — ensure that is intended and firewalled (CWE-668).
 rule:
   pattern:
@@ -346,16 +436,24 @@ rule:
 id: py-hashlib-new-weak
 language: python
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: hashlib.new() with a broken algorithm (MD5/SHA-1/MD4) is unsuitable for security — use SHA-256 or stronger (CWE-327).
+# Any quoting, any case, extra arguments (2026-10-12): `pattern: hashlib.new("md5")` matched double
+# quotes only and missed 34 single-quoted OWASP Benchmark cases.
 rule:
-  any:
-    - pattern: hashlib.new("md5")
-    - pattern: hashlib.new("sha1")
-    - pattern: hashlib.new("md4")
+  kind: call
+  all:
+    - has: { field: function, regex: "^hashlib\\.new$" }
+    - has:
+        field: arguments
+        has: { nthChild: 1, kind: string, regex: "(?i)^[rbu]?['\"](md5|md4|sha1|sha-1)['\"]$" }
 ---
 id: py-pycrypto-weak-cipher
 language: python
 severity: warning
+metadata:
+  confidence: HIGH
 message: DES/RC4/Blowfish are broken or deprecated ciphers — use AES-GCM or another modern AEAD construction (CWE-327).
 rule:
   any:
@@ -368,6 +466,8 @@ rule:
 id: py-yaml-unsafe-loader
 language: python
 severity: error
+metadata:
+  confidence: MEDIUM
 message: yaml.load with Loader=Loader/UnsafeLoader can instantiate arbitrary Python objects from untrusted YAML — use yaml.safe_load / SafeLoader (CWE-502).
 rule:
   any:

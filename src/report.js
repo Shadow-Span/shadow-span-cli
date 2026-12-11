@@ -10,6 +10,12 @@ const WIRE_FIELDS = [
   'type', 'ruleId', 'ruleName', 'severity', 'file', 'line', 'column',
   'description', 'remediation', 'cveId', 'packageName', 'packageEcosystem',
   'packageVersion', 'fixedVersion', 'cwe', 'identityKey', 'evidence',
+  // `shadowspan-ignore` record (reason, line, committing author). The server re-validates it.
+  'inlineIgnore',
+  // Keyed fingerprint of a secret's value (never the value): matches platform test-credential decisions.
+  'secretFingerprint',
+  // Sent for the server's benefit only where it cannot decide itself (context-ranked weak-hash rules).
+  'confidence',
 ];
 
 function toWire(f) {

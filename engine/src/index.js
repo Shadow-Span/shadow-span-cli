@@ -40,6 +40,7 @@ export {
   normalizeAstGrepResults,
   normalizeTrivyConfigResults,
   parseDockerfileFromImages,
+  parseDockerfileRuntimeImage,
   normalizeTrivyImageResults,
   normalizeNucleiResults,
   normalizeZapResults,
@@ -61,7 +62,7 @@ export { isDockerfileName, findDockerfiles } from './lib/dockerfiles.js';
 export { upsertAppSecFindings, upsertRepoPackages, closeFindingsForInactiveRepos } from './findings.js';
 
 // CI/pre-commit gate
-export { evaluateGate, SEVERITY_ORDER, FAIL_ON_LEVELS } from './gate.js';
+export { evaluateGate, SEVERITY_ORDER, FAIL_ON_LEVELS, MIN_CONFIDENCE_LEVELS } from './gate.js';
 
 // Secret redaction (snippet + evidence scrubbing)
 export { redactSecrets, redactSecretsPreservingLines, redactDeep, sanitizeForLog } from './redact.js';

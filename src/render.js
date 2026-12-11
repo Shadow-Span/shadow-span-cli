@@ -65,10 +65,13 @@ export function renderResults({ findings, gate, scope, errors = [], suppressed =
 
     for (const f of sorted) {
       const sev = SEV_ORDER.includes(f.severity) ? f.severity : 'UNKNOWN';
-      const loc = f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '(repo-wide)';
+      // A secret's line is the line in the commit gitleaks found it in, which may not be today's file.
+      const atCommit = f.type === 'SECRET' && f.commit ? ` (in commit ${String(f.commit).slice(0, 8)})` : '';
+      const loc = f.file ? `${f.file}${f.line ? `:${f.line}` : ''}${atCommit}` : '(repo-wide)';
       const tag = color(on, sev, ` ${sev} `);
       const kind = TYPE_LABEL[f.type] || f.type;
-      lines.push(`${tag} ${BOLD}${kind}${RESET} ${f.ruleName}`);
+      const conf = f.confidence ? ` ${DIM}(${String(f.confidence).toLowerCase()} confidence)${RESET}` : '';
+      lines.push(`${tag} ${BOLD}${kind}${RESET} ${f.ruleName}${conf}`);
       lines.push(`${DIM}    ${loc}${RESET}`);
       if (f.packageName) lines.push(`${DIM}    package: ${f.packageName}@${f.packageVersion || '?'}${f.fixedVersion ? ` → fixed ${f.fixedVersion}` : ''}${RESET}`);
       if (f.description) lines.push(`${DIM}    ${truncate(f.description, 160)}${RESET}`);
@@ -84,13 +87,16 @@ export function renderResults({ findings, gate, scope, errors = [], suppressed =
   lines.push(`${BOLD}Summary:${RESET} ${findings.length} finding(s)${totals ? `  —  ${totals}` : ''}`);
   if (scope) {
     const gated = sevLine(gate.bySeverity);
-    lines.push(`${DIM}Gate scope:${RESET} ${scope.gatedCount} in changed files vs ${scope.diffBase}${gated ? `  —  ${gated}` : '  —  none'}`);
+    lines.push(`${DIM}Gate scope:${RESET} ${scope.gatedCount} from this branch vs ${scope.diffBase}${gated ? `  —  ${gated}` : '  —  none'}`);
   }
 
   if (errors.length) {
     lines.push(`${SEV_COLOR.HIGH}⚠ ${errors.length} engine error(s):${RESET} ${errors.map((e) => e.engine).join(', ')}`);
   }
 
+  if (gate.belowConfidence) {
+    lines.push(`${DIM}--min-confidence ${gate.minConfidence}: ${gate.belowConfidence} finding(s) at or above '${gate.failOn}' are below it and did not gate.${RESET}`);
+  }
   if (gate.blocked) {
     lines.push(color(on, 'HIGH', `${BOLD}✗ Gate failed${RESET} — ${gate.blockingCount} finding(s) at or above '${gate.failOn}'.`));
   } else {

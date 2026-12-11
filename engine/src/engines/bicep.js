@@ -23,10 +23,12 @@ import { readFile, mkdtemp, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { scannerEnv } from '../lib/scanner-env.js';
+import { hermeticTrivyArgs, trivyEnv } from '../lib/trivy-hermetic.js';
 
 import { normalizeTrivyConfigResults } from '../normalize.js';
 import { attachCodeContext } from '../code-context.js';
 import { attachBlame } from '../git-blame.js';
+import { applyInlineIgnores } from '../inline-ignore.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -178,6 +180,7 @@ export async function scanBicep(repoPath) {
   const workDir = await mkdtemp(path.join(tmpdir(), 'appsec-bicep-'));
   const all = [];
   try {
+    const trivyPin = await hermeticTrivyArgs(workDir);
     for (let i = 0; i < bicepFiles.length; i++) {
       const bicepFile = bicepFiles[i];
       const armPath = path.join(workDir, `arm-${i}.json`);
@@ -215,8 +218,9 @@ export async function scanBicep(repoPath) {
       } catch { continue; }
       const reportPath = path.join(workDir, `report-${i}.json`);
       try {
-        await execFileAsync(TRIVY_BIN, ['config', '--format', 'json', '--output', reportPath, '--quiet', armPath], {
-          env: scannerEnv(), timeout: IAC_TIMEOUT_MS,
+        // Pinned config + empty ignore file: the repo's trivy.yaml / .trivyignore must not filter (trivy-hermetic.js).
+        await execFileAsync(TRIVY_BIN, ['config', '--format', 'json', '--output', reportPath, '--quiet', ...trivyPin, armPath], {
+          env: trivyEnv(), timeout: IAC_TIMEOUT_MS,
           maxBuffer: 32 * 1024 * 1024,
         });
       } catch (err) {
@@ -267,6 +271,7 @@ export async function scanBicep(repoPath) {
     // Code window + git blame against the .bicep sources.
     await attachCodeContext(all, repoPath);
     await attachBlame(all, repoPath);
+    await applyInlineIgnores(all, repoPath); // `shadowspan-ignore <check-id>: <reason>` in the .bicep
     return all;
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => {});

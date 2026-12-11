@@ -28,6 +28,13 @@ const RANK = Object.freeze(
 // import it rather than re-declaring the literal.
 export const FAIL_ON_LEVELS = Object.freeze(['none', 'low', 'medium', 'high', 'critical', 'unknown']);
 
+// --min-confidence (opt-in, founder 2026-10-12 decision D7). Default 'low' = every finding counts,
+// exactly as before confidence existed. Raising it leaves lower-confidence findings out of the GATE
+// only — they are still reported, uploaded and shown. Two things always count whatever the setting:
+// a finding with no confidence (unknown is not "low"), and malware.
+export const MIN_CONFIDENCE_LEVELS = Object.freeze(['low', 'medium', 'high']);
+const CONF_RANK = Object.freeze({ LOW: 0, MEDIUM: 1, HIGH: 2 });
+
 function normSeverity(s) {
   const up = String(s || 'UNKNOWN').toUpperCase();
   return RANK[up] === undefined ? 'UNKNOWN' : up;
@@ -40,6 +47,8 @@ function normSeverity(s) {
  *        ('unknown' = block every open finding, including unscored ones)
  * @param {boolean} [opts.softFail=false] when true, never blocks (gate advisory only)
  * @param {boolean} [opts.openOnly=true]  only OPEN findings count toward the gate
+ * @param {string} [opts.minConfidence='low'] low|medium|high — findings below it do not block
+ *        (unknown confidence and MALWARE always count)
  * @returns {{ failOn:string, blocked:boolean, blockingCount:number,
  *            total:number, bySeverity:Record<string,number> }}
  */
@@ -49,6 +58,11 @@ export function evaluateGate(findings = [], opts = {}) {
     : 'high';
   const softFail = Boolean(opts.softFail);
   const openOnly = opts.openOnly !== false;
+  const minConfidence = MIN_CONFIDENCE_LEVELS.includes(String(opts.minConfidence).toLowerCase())
+    ? String(opts.minConfidence).toLowerCase()
+    : 'low';
+  const confFloor = CONF_RANK[minConfidence.toUpperCase()];
+  let belowConfidence = 0;
 
   const bySeverity = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, UNKNOWN: 0 };
   let blockingCount = 0;
@@ -61,7 +75,10 @@ export function evaluateGate(findings = [], opts = {}) {
     if (openOnly && f.status && f.status !== 'OPEN') continue;
     const sev = normSeverity(f.severity);
     bySeverity[sev] += 1;
-    if (RANK[sev] >= threshold) blockingCount += 1;
+    if (RANK[sev] < threshold) continue;
+    const conf = CONF_RANK[String(f.confidence || '').toUpperCase()];
+    if (conf !== undefined && conf < confFloor && f.type !== 'MALWARE') { belowConfidence += 1; continue; }
+    blockingCount += 1;
   }
 
   return {
@@ -70,5 +87,9 @@ export function evaluateGate(findings = [], opts = {}) {
     blockingCount,
     total: findings.length,
     bySeverity,
+    minConfidence,
+    // At or above --fail-on but left out of the gate by --min-confidence. Reported so the setting is
+    // never silent about what it let through.
+    belowConfidence,
   };
 }

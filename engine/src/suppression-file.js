@@ -29,10 +29,8 @@
 //     ]
 //   }
 
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
-
 import { isRuleActive, isSuppressed } from './suppression.js';
+import { readRepoConfigFile, MAX_REPO_CONFIG_BYTES } from './lib/repo-file.js';
 import { sanitizeForLog } from './redact.js';
 
 export const SUPPRESSION_FILENAME = '.shadowspan-suppressions.json';
@@ -112,6 +110,25 @@ export function parseSuppressionFile(text, { now = new Date(), filename = SUPPRE
     for (const k of ['value', 'reason', 'expiresAt']) {
       if (typeof entry[k] !== 'string' || !entry[k].trim()) { errors.push(`${at} is missing "${k}"`); return; }
     }
+    // OPTIONAL `path` — narrows an entry to one location. Accepted here even though PATH_GLOB is
+    // not, and the two are not the same thing: PATH_GLOB as a matchType suppresses EVERYTHING under
+    // a path, while `path` is an extra condition on a match that must already have succeeded. It
+    // can only ever subtract. It exists because without it the honest answer to an intentional
+    // pattern — a scanner that must accept a bad certificate to grade it, a shell call whose
+    // command is compiled into the binary — was to suppress the rule across the WHOLE repository,
+    // which is exactly the breadth this file was written to prevent. Refusing the narrow form does
+    // not stop the suppression; it just forces a wider one.
+    if (entry.path !== undefined) {
+      if (typeof entry.path !== 'string' || !entry.path.trim()) {
+        errors.push(`${at}.path must be a non-empty glob when present`); return;
+      }
+      if (/^\*+$/.test(entry.path.trim()) || entry.path.trim() === '**/*') {
+        errors.push(
+          `${at}.path of "${entry.path}" matches everything, so it narrows nothing — omit it if the `
+          + 'entry is meant to apply repository-wide, so the diff says so plainly.',
+        ); return;
+      }
+    }
     if (!DATE_RE.test(entry.expiresAt)) { errors.push(`${at}.expiresAt must be YYYY-MM-DD`); return; }
 
     // End-of-day, so a rule stays valid through the whole of its final date
@@ -151,6 +168,9 @@ export function parseSuppressionFile(text, { now = new Date(), filename = SUPPRE
       // a timezone question that has no reason to exist.
       expiresOn: entry.expiresAt,
       origin: 'file',
+      // Only set when present — an undefined `path` must mean "no location condition",
+      // never "match the empty path".
+      ...(entry.path ? { path: entry.path.trim() } : {}),
     };
 
     // Expired is deliberately NOT an error: the rule just stops matching, the
@@ -172,15 +192,18 @@ export function parseSuppressionFile(text, { now = new Date(), filename = SUPPRE
  * normal case, not an error.
  */
 export async function loadSuppressionFile(repoPath, { now = new Date() } = {}) {
-  const file = path.join(repoPath, SUPPRESSION_FILENAME);
-  let text;
-  try {
-    text = await readFile(file, 'utf8');
-  } catch (e) {
-    if (e.code === 'ENOENT') return { rules: [], errors: [], warnings: [], present: false };
-    return { rules: [], errors: [`${SUPPRESSION_FILENAME} could not be read: ${e.message}`], warnings: [], present: true };
+  // Bounded, no-follow read (lib/repo-file.js): the checkout is untrusted, and a symlinked or huge
+  // file is refused as an ERROR — never read through, and never treated as "no suppressions" — so
+  // the CLI stops on it exactly as it does on malformed JSON.
+  const r = await readRepoConfigFile(repoPath, SUPPRESSION_FILENAME);
+  const fail = (msg) => ({ rules: [], errors: [`${SUPPRESSION_FILENAME} ${msg}`], warnings: [], present: true });
+  switch (r.status) {
+    case 'absent': return { rules: [], errors: [], warnings: [], present: false };
+    case 'not-regular': return fail('is not a regular file (a symlink, directory or device) — refusing to read it');
+    case 'too-large': return fail(`is ${r.size} bytes, over the ${MAX_REPO_CONFIG_BYTES}-byte limit — refusing to read it`);
+    case 'error': return fail(`could not be read: ${r.error}`);
+    default: return { ...parseSuppressionFile(r.text, { now }), present: true };
   }
-  return { ...parseSuppressionFile(text, { now }), present: true };
 }
 
 /**

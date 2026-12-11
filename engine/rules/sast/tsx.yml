@@ -5,18 +5,24 @@
 id: tsx-eval-call
 language: tsx
 severity: error
+metadata:
+  confidence: MEDIUM
 message: eval() executes arbitrary code — a code-injection sink with any non-constant input (CWE-95).
 rule: { pattern: eval($ARG) }
 ---
 id: tsx-function-constructor
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: The Function constructor compiles a string to code — equivalent to eval (CWE-95).
 rule: { pattern: new Function($$$ARGS) }
 ---
 id: tsx-settimeout-string
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: setTimeout/setInterval with a string argument evaluates it as code like eval (CWE-95).
 rule:
   any:
@@ -30,6 +36,8 @@ constraints:
 id: tsx-child-process-exec-template
 language: tsx
 severity: error
+metadata:
+  confidence: MEDIUM
 message: child_process.exec with an interpolated command string is a command-injection sink — use execFile with an argv array (CWE-78).
 rule:
   any:
@@ -39,6 +47,8 @@ rule:
 id: tsx-child-process-exec-concat
 language: tsx
 severity: error
+metadata:
+  confidence: MEDIUM
 message: child_process.exec with a concatenated command string is a command-injection sink — use execFile with an argv array (CWE-78).
 rule:
   any:
@@ -50,6 +60,8 @@ rule:
 id: tsx-sql-query-template
 language: tsx
 severity: error
+metadata:
+  confidence: MEDIUM
 message: SQL query built with a template literal interpolates values directly into SQL — use parameterized queries (CWE-89).
 # The `has: template_substitution` constraint is the whole rule. Matching `$DB.query(`$$$PARTS`)`
 # alone flags EVERY backtick query — including multi-line SQL with nothing interpolated, which is
@@ -70,6 +82,8 @@ constraints:
 id: tsx-sql-query-concat
 language: tsx
 severity: error
+metadata:
+  confidence: MEDIUM
 message: SQL query built by string concatenation interpolates values into SQL — use parameterized queries (CWE-89).
 rule:
   any:
@@ -81,6 +95,8 @@ rule:
 id: tsx-nosql-where-operator
 language: tsx
 severity: error
+metadata:
+  confidence: MEDIUM
 message: MongoDB $where / $function with non-constant input runs server-side JS — a NoSQL injection + code-execution sink (CWE-943).
 rule:
   any:
@@ -92,6 +108,8 @@ rule:
 id: tsx-node-serialize-unserialize
 language: tsx
 severity: error
+metadata:
+  confidence: HIGH
 message: node-serialize unserialize() on untrusted data executes embedded functions — remote code execution (CWE-502).
 rule: { pattern: $X.unserialize($ARG) }
 
@@ -100,6 +118,8 @@ rule: { pattern: $X.unserialize($ARG) }
 id: tsx-dom-innerhtml
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: Assigning to innerHTML/outerHTML with non-constant data is a DOM XSS sink — sanitize or use textContent (CWE-79).
 rule:
   any:
@@ -109,12 +129,16 @@ rule:
 id: tsx-document-write
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: document.write with non-constant data is a DOM XSS sink (CWE-79).
 rule: { pattern: document.write($X) }
 ---
 id: tsx-insert-adjacent-html
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: insertAdjacentHTML with non-constant data is a DOM XSS sink — sanitize first (CWE-79).
 rule:
   pattern: $EL.insertAdjacentHTML($POS, $HTML)
@@ -124,6 +148,8 @@ rule:
 id: tsx-weak-hash-md5
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: MD5 is cryptographically broken — use SHA-256+ for security contexts (CWE-327).
 rule:
   any:
@@ -135,6 +161,8 @@ rule:
 id: tsx-weak-hash-sha1
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: SHA-1 is cryptographically broken — use SHA-256+ for security contexts (CWE-327).
 rule:
   any:
@@ -148,6 +176,8 @@ rule:
 id: tsx-tls-reject-unauthorized-false
 language: tsx
 severity: error
+metadata:
+  confidence: HIGH
 message: rejectUnauthorized:false disables TLS certificate validation, enabling MITM (CWE-295).
 rule:
   pattern:
@@ -157,6 +187,8 @@ rule:
 id: tsx-tls-node-env-disable
 language: tsx
 severity: error
+metadata:
+  confidence: HIGH
 message: Setting NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS verification process-wide, enabling MITM (CWE-295).
 rule:
   any:
@@ -168,6 +200,8 @@ rule:
 id: tsx-insecure-random
 language: tsx
 severity: info
+metadata:
+  confidence: MEDIUM
 message: Math.random() is not cryptographically secure — use crypto.randomBytes/randomUUID for tokens, keys, or IDs (CWE-338).
 # Scoped to what the message actually claims. `pattern: Math.random()` alone flagged all 52 uses in
 # this repo — retry jitter, array shuffles, demo seed data, test slugs — none of which are security
@@ -195,6 +229,8 @@ rule:
 id: tsx-ssrf-url-concat
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: HTTP request to a URL built by string concatenation may be attacker-controlled (SSRF) — validate the host against an allowlist (CWE-918).
 rule:
   any:
@@ -212,6 +248,8 @@ rule:
 id: tsx-path-traversal-concat
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: File path built by string concatenation may escape the intended directory (path traversal) — normalize and confine under a base directory (CWE-22).
 rule:
   any:
@@ -226,6 +264,8 @@ rule:
 id: tsx-dangerously-set-inner-html
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: dangerouslySetInnerHTML injects raw HTML — sanitize the value or it is a stored/reflected XSS sink (CWE-79).
 rule:
   pattern:
@@ -236,6 +276,8 @@ rule:
 id: tsx-vm-run
 language: tsx
 severity: error
+metadata:
+  confidence: MEDIUM
 message: vm.runInContext/runInNewContext/runInThisContext executes a string as code — a code-execution sink with any non-constant input (CWE-94).
 rule:
   any:
@@ -246,6 +288,8 @@ rule:
 id: tsx-weak-cipher-algo
 language: tsx
 severity: warning
+metadata:
+  confidence: HIGH
 message: Weak/broken cipher algorithm (DES/RC4/ECB) selected for createCipheriv — use AES-GCM or another authenticated cipher (CWE-327).
 rule:
   pattern: crypto.createCipheriv($ALGO, $$$REST)
@@ -256,6 +300,8 @@ constraints:
 id: tsx-weak-cipher-createcipher
 language: tsx
 severity: warning
+metadata:
+  confidence: HIGH
 message: crypto.createCipher is deprecated and derives keys insecurely (MD5, no IV) — use createCipheriv with a random IV (CWE-327).
 rule:
   pattern: crypto.createCipher($$$ARGS)
@@ -263,6 +309,8 @@ rule:
 id: tsx-pseudo-random-bytes
 language: tsx
 severity: warning
+metadata:
+  confidence: HIGH
 message: crypto.pseudoRandomBytes is not cryptographically secure — use crypto.randomBytes for tokens, keys, or IVs (CWE-338).
 rule:
   pattern: crypto.pseudoRandomBytes($$$ARGS)
@@ -270,6 +318,8 @@ rule:
 id: tsx-cors-wildcard
 language: tsx
 severity: warning
+metadata:
+  confidence: HIGH
 message: CORS configured with a wildcard or reflected origin (origin "*" or true) allows any site to read authenticated responses (CWE-942).
 # The previous rule used `selector: pair` under a `cors(...)` context. `selector` NARROWS the match
 # to the sub-node, so the surrounding cors() call was used only for parsing and never constrained
@@ -295,6 +345,8 @@ rule:
 id: tsx-cookie-insecure-flag
 language: tsx
 severity: warning
+metadata:
+  confidence: HIGH
 message: Cookie set with secure:false or httpOnly:false weakens session protection (transport exposure / JS theft) (CWE-614).
 rule:
   any:
@@ -308,6 +360,8 @@ rule:
 id: tsx-postmessage-star
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: postMessage with targetOrigin "*" broadcasts the message to any origin — pin an explicit origin (CWE-345).
 rule:
   pattern: $W.postMessage($MSG, "*")
@@ -315,6 +369,8 @@ rule:
 id: tsx-tls-env-reject
 language: tsx
 severity: error
+metadata:
+  confidence: HIGH
 message: Setting NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS verification process-wide, enabling MITM (CWE-295).
 rule:
   any:
@@ -324,6 +380,8 @@ rule:
 id: tsx-jwt-alg-none
 language: tsx
 severity: error
+metadata:
+  confidence: HIGH
 message: JWT configured with the "none" algorithm disables signature verification — anyone can forge tokens (CWE-347).
 rule:
   any:
@@ -337,6 +395,8 @@ rule:
 id: tsx-require-non-literal
 language: tsx
 severity: info
+metadata:
+  confidence: LOW
 message: require() with a non-literal argument can load attacker-controlled modules — pass a constant module path (CWE-95).
 rule:
   pattern: require($MOD)
@@ -346,6 +406,8 @@ constraints:
 id: tsx-electron-node-integration
 language: tsx
 severity: error
+metadata:
+  confidence: HIGH
 message: Electron BrowserWindow with nodeIntegration:true or contextIsolation:false exposes Node APIs to renderer content — remote pages can run native code (CWE-1188).
 rule:
   any:
@@ -359,6 +421,8 @@ rule:
 id: tsx-express-open-redirect
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: res.redirect with a request-derived value enables open redirect / phishing — validate the target against an allowlist (CWE-601).
 rule:
   pattern: res.redirect($X)
@@ -372,6 +436,8 @@ rule:
 id: tsx-hardcoded-jwt-secret
 language: tsx
 severity: warning
+metadata:
+  confidence: HIGH
 message: JWT signing secret is a hardcoded string literal — extract it to a secret store / env var (CWE-798).
 rule:
   pattern: jwt.sign($PAYLOAD, $SECRET)
@@ -381,6 +447,8 @@ constraints:
 id: tsx-sequelize-raw-query
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: ORM raw query (sequelize.query/knex.raw) with a non-literal SQL string may interpolate untrusted input — use bind parameters (CWE-89).
 # Scoped to the ORMs the message names. It used to match `$DB.query($Q)` — ANY .query() call with a
 # non-literal argument — so every node-postgres `client.query(SOME_SQL_CONST)` was flagged: 14 on our
@@ -401,6 +469,8 @@ constraints:
 id: tsx-location-javascript-url
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: Assigning a javascript URL scheme to location/href executes script — a DOM XSS sink (CWE-79).
 rule:
   any:
@@ -413,6 +483,8 @@ constraints:
 id: tsx-href-javascript-url
 language: tsx
 severity: warning
+metadata:
+  confidence: MEDIUM
 message: A javascript URL scheme in a JSX href executes script on click — a reflected XSS sink (CWE-79).
 rule:
   kind: jsx_attribute
@@ -421,6 +493,8 @@ rule:
 id: tsx-target-blank-noopener
 language: tsx
 severity: info
+metadata:
+  confidence: LOW
 message: An anchor with target _blank but no rel noopener lets the opened page rewrite window.opener (reverse tabnabbing) — add rel noopener noreferrer (CWE-1022).
 rule:
   kind: jsx_opening_element
