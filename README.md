@@ -27,7 +27,7 @@ shadow-span scan --fail-on high
 # Scan + upload findings to the platform.
 shadow-span scan --report
 
-# Install a local-only secret pre-commit hook (no framework needed).
+# Install the pre-commit hook (no framework needed): secret scan + malicious-package check.
 shadow-span install-hook
 ```
 
@@ -40,12 +40,48 @@ repos:
     rev: v0.1.0
     hooks:
       - id: shadowspan-secrets   # local-only; blocks commits that add secrets
+      - id: shadowspan-malware   # blocks commits that add a malicious package
 ```
 
 The pre-commit secret scan is **local-only** — it makes no network call and the
 secret value never leaves your machine. Bypass a single commit with
 `SKIP=shadowspan-secrets git commit …` (framework) or `SKIP_SHADOWSPAN=1 git
 commit …` (raw hook).
+
+## Blocking malicious packages
+
+Worm-style packages (the Shai-Hulud campaign and its copies) run their payload at
+**install time**, through install scripts, so finding them in CI is already too
+late for the laptop that ran `npm install`. `shadow-span deps` checks a dependency
+change before it is committed or merged:
+
+```bash
+shadow-span deps --staged          # pre-commit: the dependency files in this commit
+shadow-span deps --base origin/main   # PR / CI: what this branch changed
+```
+
+- It runs only when a lockfile or manifest changed, and only over the changed
+  files (plus the lockfile that pins a changed manifest), so an ordinary commit
+  costs nothing.
+- It **never installs anything and never runs package code**. The committed file
+  contents are copied into an empty temp directory and read by osv-scanner there.
+- A package OSV flags as malicious (`MAL-*`) blocks, with no exception: malware is
+  never suppressible. `--mode alert` reports without blocking.
+- A manifest is checked against its own ecosystem's lockfile: beside it, or the
+  workspace root's for a monorepo member. A manifest with no such lockfile (for
+  example `package.json` alone) is reported as **not checked**. Commit the lockfile.
+- pip `-r` / `-c` includes are followed inside the repository only. One that points
+  outside it, at a URL, or at a missing file is reported as not checked and never read.
+  A requirement not pinned with `==`, and a `pom.xml` dependency whose version cannot be
+  read (or is a range), are reported as not checked too.
+- What leaves your machine: the package names and versions written in the files
+  checked go to the OSV.dev API. Dependency resolution is off (`--no-resolve`), so
+  nothing is asked of deps.dev or a package registry. Source code never leaves.
+- If osv-scanner is missing or fails, cannot read any one of the files, or OSV.dev
+  is unreachable, the check exits `2` rather than passing a change it never checked.
+
+In CI, the full scan's gate also blocks on malware **anywhere** in the repo, even in
+a lockfile the pull request did not change: CI is about to install it.
 
 ## Commands & flags
 
@@ -61,7 +97,8 @@ commit …` (raw hook).
 | `--output` | `rich` (default) or `json` |
 | `--comment-pr` | (GitHub Action) PR summary + inline comments |
 | `auth --api-key` | store credentials (`~/.config/shadowspan/`, 0600) |
-| `install-hook [--force]` | write a local git pre-commit hook |
+| `deps --staged` / `deps --base <ref>` | malicious-package check on a dependency change (see above) |
+| `install-hook [--force]` | write a git pre-commit hook: secret scan + malicious-package check |
 
 Exit codes: `0` clean / gate passed · `1` findings at or above `--fail-on` · `2`
 scan or usage error.

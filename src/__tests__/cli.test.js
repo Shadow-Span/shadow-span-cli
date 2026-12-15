@@ -82,6 +82,8 @@ describe('install-hook', () => {
       expect(body).toMatch(/--no-report/);     // local-only
       expect(body).toMatch(/--engines secret/);
       expect(body).toMatch(/SKIP_SHADOWSPAN/);  // bypass escape hatch
+      // The malicious-package check runs AFTER the secret scan and only if it passed.
+      expect(body).toMatch(/--fail-on critical \|\| exit \$\?\nexec shadow-span deps --staged\n/);
     } finally { process.chdir(cwd); await rm(dir, { recursive: true, force: true }); }
   });
 

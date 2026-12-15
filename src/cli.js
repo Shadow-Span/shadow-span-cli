@@ -26,6 +26,7 @@ import { toCodeQuality } from './formats/gitlab-codequality.js';
 import { collectGitInfo, changedFiles, branchCommits, inferDiffBase } from './git-info.js';
 import { resolveConfig, saveAuth, DEFAULT_API_URL } from './config.js';
 import { loadIgnore, applyIgnore, IGNORE_FILENAME } from './ignore.js';
+import { checkDependencyChange } from './deps.js';
 
 // Read from package.json rather than restated here. The hardcoded copy silently
 // drifted: 0.2.0 shipped to npm printing "0.1.0" for `shadow-span version`, in the
@@ -40,7 +41,8 @@ USAGE
   shadow-span scan [path] [options]
   shadow-span dast --url <target> [options]   # active web scan (Nuclei)
   shadow-span auth --api-key <key> [--api-url <url>]
-  shadow-span install-hook [--force]   # local-only secret pre-commit hook
+  shadow-span deps --staged | --base <ref>   # block malicious packages in a dependency change
+  shadow-span install-hook [--force]   # pre-commit hook: secret scan + malicious-package check
   shadow-span version | help
 
 SCAN OPTIONS
@@ -66,6 +68,19 @@ SCAN OPTIONS
   --gitlab-report <path>  write a GitLab Code Quality report (MR widget, token-free)
   --comment-pr       post PR/MR summary + inline file:line comments — auto-detects
                      GitHub / GitLab / Bitbucket from the CI environment
+
+DEPS OPTIONS (shadow-span deps) — malicious-package check on a dependency change
+  --staged           check the dependency files in the commit being made (pre-commit)
+  --base <ref>       check the dependency files this branch changed since <ref> (PR / CI)
+  --mode <m>         block (default: exit 1 on a malicious package) | alert (warn, exit 0)
+  --output <fmt>     rich | json
+  Runs only when a lockfile or manifest changed, and only over the changed files
+  (plus the lockfile that pins a changed manifest). Never installs anything or runs
+  package code: the committed file contents are read by osv-scanner in an empty
+  temp directory, with dependency resolution off. The package names and versions
+  in those files go to the OSV.dev API; source code never leaves. A package flagged
+  malicious by OSV (MAL-*) always blocks; there is no exception. A file it cannot
+  read, or a missing osv-scanner, exits 2 rather than passing.
 
 DAST OPTIONS (shadow-span dast)
   --url <target>     URL to actively scan (required; http/https)
@@ -128,6 +143,7 @@ const OPTIONS = {
   staged: { type: 'boolean' },
   diff: { type: 'boolean' },
   'diff-base': { type: 'string' },
+  base: { type: 'string' },
   // Opt OUT of automatic PR-gate inference and judge every finding (see the gating block below).
   'no-pr-gate': { type: 'boolean' },
   report: { type: 'boolean' },
@@ -160,6 +176,7 @@ export async function run(argv, io = console) {
   if (cmd === 'scan') return cmdScan(flags, positionals.slice(1), io);
   if (cmd === 'dast') return cmdDast(flags, positionals.slice(1), io);
   if (cmd === 'install-hook') return cmdInstallHook(flags, io);
+  if (cmd === 'deps') return cmdDeps(flags, positionals.slice(1), io);
 
   io.error(`Unknown command: ${cmd}\n`);
   io.error(HELP);
@@ -193,15 +210,90 @@ async function cmdInstallHook(flags, io) {
     io.error(`install-hook: ${hookPath} already exists. Re-run with --force to overwrite, or use the pre-commit framework instead.`);
     return 2;
   }
+  // Two checks. The secret scan is fully local. The malicious-package check runs only when the commit
+  // changes a dependency file, and then sends those package names and versions to OSV.dev — the
+  // install-time attack it stops (a worm in a new dependency) happens before CI would ever see it.
   const script = `#!/bin/sh
-# Shadow Span AppSec — local-only secret scan. Blocks the commit on a secret.
-# The secret value never leaves this machine. Bypass once: SKIP_SHADOWSPAN=1 git commit
+# Shadow Span AppSec pre-commit hook.
+#  1. Secret scan (local; the secret value never leaves this machine). Blocks on a secret.
+#  2. Malicious-package check, only when the commit changes a lockfile or manifest. Blocks on a
+#     package OSV flags as malicious. Nothing is installed; package names and versions go to OSV.dev.
+# Bypass once: SKIP_SHADOWSPAN=1 git commit
 [ -n "$SKIP_SHADOWSPAN" ] && exit 0
-exec shadow-span scan --staged --engines secret --no-report --fail-on critical
+shadow-span scan --staged --engines secret --no-report --fail-on critical || exit $?
+exec shadow-span deps --staged
 `;
   await writeFile(hookPath, script, { mode: 0o755 });
   await chmod(hookPath, 0o755).catch(() => {});
-  io.log(`Installed local secret-scan pre-commit hook at ${hookPath}.`);
+  io.log(`Installed pre-commit hook (secret scan + malicious-package check) at ${hookPath}.`);
+  return 0;
+}
+
+async function cmdDeps(flags, restPositionals, io) {
+  const repoPath = path.resolve(restPositionals[0] || '.');
+  const staged = Boolean(flags.staged);
+  const base = flags.base;
+  if (staged === Boolean(base)) {
+    io.error('deps: pass exactly one of --staged (pre-commit) or --base <ref> (PR / CI).');
+    return 2;
+  }
+  const mode = flags.mode === undefined ? 'block' : String(flags.mode).toLowerCase();
+  if (!['block', 'alert'].includes(mode)) { io.error(`Invalid --mode '${flags.mode}'. Use block | alert`); return 2; }
+  const output = flags.output === 'json' ? 'json' : 'rich';
+
+  let result;
+  try {
+    // Fail CLOSED when the checker cannot run — but probe osv-scanner only once we know there is
+    // something to check, so an ordinary commit pays nothing and a machine without osv-scanner can still
+    // commit code that touches no dependency file.
+    result = await checkDependencyChange(repoPath, staged ? { staged: true } : { base }, {
+      beforeScan: async () => {
+        const pre = await preflight(['sca']);
+        if (!pre.ok) throw new Error(formatPreflightFailure(pre));
+      },
+    });
+  } catch (err) {
+    io.error(`deps: the malicious-package check could not run — ${sanitizeForLog(err.message, 2000)}`);
+    io.error('  A dependency change was NOT checked. Fix the error, or bypass this commit once with SKIP_SHADOWSPAN=1.');
+    return 2;
+  }
+
+  const blocked = result.decisions.filter((d) => d.decision.verdict === 'block');
+  if (output === 'json') {
+    io.log(JSON.stringify({ changed: result.changed, checked: result.checked, unpinned: result.unpinned, unpinnedLines: result.unpinnedLines, decisions: result.decisions }, null, 2));
+  } else if (result.changed.length === 0) {
+    io.error('deps: no dependency files changed — nothing to check.');
+  } else if (result.checked.length === 0) {
+    // Dependency files changed but none could be checked (only unpinned manifests). Say so — never
+    // print "no malicious packages" over a check that read nothing.
+    io.error('deps: dependency files changed, but none could be checked:');
+  } else {
+    io.error(`deps: checked ${result.checked.length} dependency file(s) for malicious packages.`);
+    for (const d of result.decisions) {
+      const p = d.package;
+      const tag = d.decision.verdict === 'block' ? 'BLOCKED' : d.decision.verdict.toUpperCase();
+      io.error(`  ✖ ${tag}  ${sanitizeForLog(p.ecosystem, 40)} ${sanitizeForLog(p.name, 200)}@${sanitizeForLog(p.version, 100)}  (${d.files.map((f) => sanitizeForLog(f, 200)).join(', ')})`);
+      for (const r of d.decision.reasons) io.error(`      ${sanitizeForLog(r.id, 80)} — ${sanitizeForLog(r.summary, 300)}`);
+    }
+    if (blocked.length) {
+      io.error('  Remove these packages: do not install them, and if one was already installed, rotate any secrets');
+      io.error('  that machine or CI job could reach. Malicious packages are never suppressible.');
+    } else {
+      // Never an unqualified ✓ when part of the change could not be checked (unpinned lines below).
+      io.error((result.unpinned.length || result.unpinnedLines?.length)
+        ? '  ✓ no malicious packages among the versions that could be checked — see the warnings below.'
+        : '  ✓ no malicious packages.');
+    }
+  }
+  if (output !== 'json') {
+    for (const u of result.unpinned) {
+      io.error(`  ⚠ ${sanitizeForLog(u, 200)} changed with no lockfile of its ecosystem beside it or above it — its versions were not checked. Commit the lockfile.`);
+    }
+    for (const l of result.unpinnedLines || []) {
+      io.error(`  ⚠ ${sanitizeForLog(l.file, 200)}: "${sanitizeForLog(l.spec, 200)}" ${sanitizeForLog(l.reason || 'has no exact version', 200)} — not checked.`);
+    }
+  }
+  if (blocked.length && mode === 'block') return 1;
   return 0;
 }
 
@@ -472,6 +564,11 @@ async function cmdScan(flags, restPositionals, io) {
       // branch added and then deleted is still in its history (and in main's after a merge commit), so
       // "the file is no longer changed" must not excuse it (QA H2, 2026-10-16).
       const inScope = (f) => {
+        // MALWARE is never scoped out. A PR that leaves a malicious package in an UNCHANGED lockfile is
+        // still about to have CI install it (and run its install scripts with CI's secrets); "the PR
+        // did not touch that file" excuses an ordinary finding, never this one (malicious-package
+        // defense, 2026-12-14). Same rule as everywhere: malware is never suppressed or excluded.
+        if (f.type === 'MALWARE') return true;
         if (f.type === 'SECRET' && f.commit && ours) return ours.has(f.commit);
         return Boolean(f.file && changed.has(f.file));
       };

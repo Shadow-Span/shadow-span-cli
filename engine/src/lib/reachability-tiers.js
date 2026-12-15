@@ -19,6 +19,9 @@
  * expected and proves nothing.
  */
 export const SCA_TIERS = [
+  // A resolved call chain from first-party code through the dependency's own source to a function the
+  // advisory names (services/appsec/src/function-reach — Go today). Ranks above every import-level tier.
+  'FUNCTION_REACHABLE',
   'VULNERABLE_SYMBOL_CALLED',
   'VULNERABLE_PATH_IMPORTED',
   'IMPORTED',
@@ -55,16 +58,17 @@ export const DEPENDENCY_DEPTHS = ['DIRECT', 'TRANSITIVE', 'UNKNOWN'];
  * analysis failed on.
  */
 export const REACH_RANK = {
-  VULNERABLE_SYMBOL_CALLED: 0,
-  VULNERABLE_PATH_IMPORTED: 1,
-  REACHABLE: 2, // SAST call-graph, and legacy SCA rows
-  IMPORTED: 3,
-  DIRECT: 4, // legacy
-  TEST_ONLY: 5,
-  TRANSITIVE: 6, // legacy
-  UNKNOWN: 7,
-  NOT_IMPORTED: 8,
-  UNREACHABLE: 9,
+  FUNCTION_REACHABLE: 0,
+  VULNERABLE_SYMBOL_CALLED: 1,
+  VULNERABLE_PATH_IMPORTED: 2,
+  REACHABLE: 3, // SAST call-graph, and legacy SCA rows
+  IMPORTED: 4,
+  DIRECT: 5, // legacy
+  TEST_ONLY: 6,
+  TRANSITIVE: 7, // legacy
+  UNKNOWN: 8,
+  NOT_IMPORTED: 9,
+  UNREACHABLE: 10,
 };
 
 /** Rank for sorting; an unrecognised or absent tier sorts last but before nothing. */

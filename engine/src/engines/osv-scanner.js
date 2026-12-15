@@ -11,7 +11,7 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { scannerEnv } from '../lib/scanner-env.js';
@@ -129,6 +129,76 @@ export async function scanSca(repoPath) {
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+/**
+ * Check a SET of dependency files for the malicious-package check (`shadow-span deps`), proving every
+ * one of them was actually read. plans/PLAN-malicious-package-defense.md, phase 1.
+ *
+ * WHY NOT scanSca. Two differences, both found by QA running the real binary (2026-12-14):
+ *  1. osv-scanner reports an unreadable file on stderr ("Error during extraction: …") and still exits
+ *     0 when another file in the same run parsed. scanSca trusts the exit code, so a malformed (or
+ *     not-yet-supported) lockfile beside a clean one produced "no malicious packages". Here EVERY file
+ *     must appear in a "Scanned <path> file and found N package(s)" line — 0 packages counts, it was
+ *     read — and any extraction error fails the run. If osv-scanner's wording ever changes, nothing
+ *     matches and the check fails CLOSED with that said, rather than passing.
+ *  2. `--no-resolve`: osv-scanner otherwise resolves transitive dependencies (requirements.txt,
+ *     pom.xml) through the deps.dev API by default
+ *     (https://google.github.io/osv-scanner/supported-languages-and-lockfiles/, "Transitive dependency
+ *     scanning"). A pre-commit check should send only what the committed files themselves name.
+ *
+ *  3. `--all-packages`, so the report lists EVERY package read with the version it was checked at,
+ *     not only vulnerable ones. That list is the oracle the caller compares against what the files
+ *     DECLARE (deps.js): a declared dependency osv-scanner did not list with a version was not checked.
+ *
+ * @param {string} dir       directory holding ONLY the files to check (a temp dir)
+ * @param {string[]} relFiles '/'-separated paths under dir that must all be read
+ * @returns {Promise<{ findings: Array, packages: Array<{ file: string, name: string, version: string }> }>}
+ */
+export async function scanDependencyFiles(dir, relFiles) {
+  const workDir = await mkdtemp(path.join(tmpdir(), 'appsec-osvdeps-'));
+  const reportPath = path.join(workDir, 'osv-report.json');
+  try {
+    const args = [
+      'scan', 'source', '--recursive', '--format', 'json', '--output-file', reportPath,
+      '--allow-no-lockfiles', '--no-resolve', '--no-call-analysis=go', '--all-packages',
+    ];
+    if (OSV_OFFLINE) args.push(...OSV_OFFLINE_ARGS);
+    args.push(dir);
+    let stderr = '';
+    try {
+      ({ stderr } = await execFileAsync('osv-scanner', args, { timeout: OSV_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: osvEnv() }));
+    } catch (err) {
+      if (err.code !== 1) throw new Error(`osv-scanner failed (code=${err.code}): ${truncate(err.stderr || err.message)}`);
+      stderr = err.stderr || '';
+    }
+    const errors = String(stderr).split('\n').filter((l) => /^Error during extraction/i.test(l.trim()));
+    if (errors.length) throw new Error(`osv-scanner could not read a dependency file: ${truncate(errors[0], 400)}`);
+    const scanned = new Set([...String(stderr).matchAll(/^Scanned (.+) file and found \d+ packages?$/gm)].map((m) => m[1].replace(/\\/g, '/')));
+    // EXACT path match against the file we wrote (either spelling of the temp dir: macOS reports
+    // /private/var/… for a /var/… tmpdir). A suffix match let a nested x/package-lock.json stand in
+    // for the root one (QA nit, 2026-12-14).
+    const realDir = await realpath(dir).catch(() => dir);
+    const unread = relFiles.filter((rel) => ![dir, realDir].some((d) => scanned.has(path.join(d, rel).replace(/\\/g, '/'))));
+    if (unread.length) {
+      throw new Error(`osv-scanner did not read ${unread.join(', ')} (unsupported, unreadable, or an osv-scanner whose output this version does not recognise)`);
+    }
+    const json = JSON.parse(await readFile(reportPath, 'utf8'));
+    const packages = [];
+    for (const r of json?.results || []) {
+      const file = relativizeTo(r?.source?.path || '', [realDir, dir]);
+      for (const p of r?.packages || []) packages.push({ file, name: p?.package?.name || 'unknown', version: p?.package?.version || '' });
+    }
+    return { findings: normalizeOsvResults(json, { repoRoot: dir }), packages };
+  } finally {
+    await rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function relativizeTo(p, roots) {
+  const s = String(p).replace(/\\/g, '/');
+  for (const r of roots) if (s.startsWith(`${r}/`)) return s.slice(r.length + 1);
+  return s;
 }
 
 const LICENSE_TIMEOUT_MS = parseInt(process.env.APPSEC_OSV_LICENSE_TIMEOUT_MS || `${10 * 60 * 1000}`, 10);

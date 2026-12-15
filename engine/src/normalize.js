@@ -303,6 +303,10 @@ export function normalizeOsvResults(json, { repoRoot = '' } = {}) {
 function vulnerableLocations(vuln, { name, ecosystem }) {
   const paths = new Set();
   const symbols = new Set();
+  // The same pairs, NOT flattened: which symbols live in which import path. Function-level
+  // reachability needs the pairing — GO-2023-1572 names `Decode` in x/image/tiff, and x/image/webp
+  // also declares a `Decode` that this advisory says nothing about.
+  const byPath = new Map();
   for (const affected of vuln?.affected || []) {
     const pkg = affected?.package || {};
     if (pkg.name && pkg.name !== name) continue;
@@ -310,12 +314,18 @@ function vulnerableLocations(vuln, { name, ecosystem }) {
     for (const imp of affected?.ecosystem_specific?.imports || []) {
       if (imp?.path) paths.add(imp.path);
       for (const s of imp?.symbols || []) if (s) symbols.add(s);
+      if (imp?.path && imp.symbols?.length) {
+        const set = byPath.get(imp.path) || new Set();
+        for (const s of imp.symbols) if (s) set.add(s);
+        byPath.set(imp.path, set);
+      }
     }
   }
   if (!paths.size && !symbols.size) return {};
   return {
     ...(paths.size ? { vulnerablePaths: [...paths].sort() } : {}),
     ...(symbols.size ? { vulnerableSymbols: [...symbols].sort() } : {}),
+    ...(byPath.size ? { vulnerableImports: [...byPath].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([path, s]) => ({ path, symbols: [...s].sort() })) } : {}),
   };
 }
 

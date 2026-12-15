@@ -11,7 +11,7 @@
 // runtime dependencies.
 
 // Engines
-export { scanSca, collectDependencyLicenses } from './engines/osv-scanner.js';
+export { scanSca, scanDependencyFiles, collectDependencyLicenses } from './engines/osv-scanner.js';
 export { scanSecrets } from './engines/gitleaks.js';
 export { scanSast } from './engines/sast.js';
 export { scanIac } from './engines/iac.js';
@@ -60,6 +60,13 @@ export { isDockerfileName, findDockerfiles } from './lib/dockerfiles.js';
 
 // Persistence (Prisma client injected)
 export { upsertAppSecFindings, upsertRepoPackages, closeFindingsForInactiveRepos } from './findings.js';
+
+// Package decision — one verdict for every enforcement point (malicious-package defense, Seam E)
+export {
+  VERDICTS, DEPENDENCY_FILE_NAMES, UNPINNED_MANIFEST_NAMES, isDependencyFile, isUnpinnedManifest, pinsManifest,
+  unpinnedRequirementLines, isRequirementsTxt, requirementIncludes, stripRequirementIncludes, pomDeclaredDependencies,
+  packageKey, malwareIntelFromFindings, decidePackage, decideFromFindings,
+} from './package-decision.js';
 
 // CI/pre-commit gate
 export { evaluateGate, SEVERITY_ORDER, FAIL_ON_LEVELS, MIN_CONFIDENCE_LEVELS } from './gate.js';
